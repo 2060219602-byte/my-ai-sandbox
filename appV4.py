@@ -224,6 +224,16 @@ def should_compact(estimated_tokens, context_window=DEFAULT_CONTEXT_WINDOW,
     return estimated_tokens >= int(context_window * threshold_ratio)
 
 
+def find_last_round_start(msgs):
+    """返回最新一轮单聊（从最后一条 user 消息开始）的起始索引；若不足一轮则返回 0。"""
+    if not msgs:
+        return 0
+    for idx in range(len(msgs) - 1, -1, -1):
+        if isinstance(msgs[idx], dict) and msgs[idx].get("role") == "user":
+            return idx
+    return max(0, len(msgs) - 1)
+
+
 def compact_history(role_data, char_name, persona_text, llm_call, *,
                     force=False, keep_turns=None,
                     context_window=DEFAULT_CONTEXT_WINDOW,
@@ -233,8 +243,8 @@ def compact_history(role_data, char_name, persona_text, llm_call, *,
     """对 role_data 做一次 DSH 式历史压缩（原位修改 role_data，返回结果字典）。
 
     - force=False：按压力策略切分（retain_ratio × 窗口作为尾部保留预算）；
-    - force=True 且 keep_turns 为空：手动 /compact，全量总结当前尚未覆盖的历史，
-      不再保留原文尾部；再次总结时会把旧检查点与上次总结后的新增对话合并。
+    - force=True 且 keep_turns 为空：手动 /compact，保留最新一轮聊天原文，
+      将之前尚未覆盖的历史纳入本次总结；再次总结时会把旧检查点与上次总结后至最新一轮之前的新增对话合并。
     - force=True 且 keep_turns 有值：上下文溢出恢复，只保留最近 keep_turns 条，
       以便压缩后重新发起本轮请求。
     - 总结调用失败重试 summary_retries 次，仍失败则原样返回（不破坏历史）。
@@ -247,10 +257,12 @@ def compact_history(role_data, char_name, persona_text, llm_call, *,
 
     if force:
         if keep_turns is None:
-            # 手动 /compact：把当前尚未进入检查点的全部单聊历史纳入本次总结。
+            # 手动 /compact：保留最新一轮单聊原文，把之前尚未进入检查点的单聊历史纳入本次总结。
             # old_checkpoint 会在下面的 build_summary_messages 中一并提供给模型，
-            # 因此第二次手动总结就是“旧总结 + 上次总结后的新增对话”。
-            cut2 = len(history)
+            # 因此第二次手动总结就是“旧总结 + 上次总结后到最新一轮之前的新增对话”。
+            cut2 = find_last_round_start(history)
+            if cut2 <= cut:
+                return {"compacted": False, "reason": "keep_latest_round"}
         else:
             # 上下文溢出恢复：保留最近若干条原文，压缩后重试当前请求。
             keep = max(2, min(int(keep_turns), len(history) - 2)) if len(history) > 4 else 2
@@ -1392,16 +1404,23 @@ def generate_four_options(client, system_role, background_story, chat_history_vi
 def perform_dreaming(client, role_data, target_girl):
     """
     💭 角色深度内心闪回引擎 (不跳时间，原地整合记忆)
-    让角色在站定的瞬间，意识深处快速重播近期经历，提取：关系纽带、钩子、认知修正、
+    让角色在站定的瞬间，意识深处快速重播近期经历，提取：关系纽带、身体对玩家的官能感受、认知修正、
     情绪留白、深刻片段。
     """
-    # 1. 准备自上次闪回以来的所有详细对话
-    dream_since_idx = role_data.get("dream_since_index", 0)
-    chat_hist = role_data.get("chat_history", [])
-    recent_dialogues = chat_hist[dream_since_idx:]
+    # 1. 准备自上次闪回以来、且在最新一轮聊天之前的所有单聊详细对话（保留最新一轮聊天）
+    chat_hist = [
+        m for m in (role_data.get("chat_history") or [])
+        if isinstance(m, dict) and not m.get("from_group")
+    ]
+    dream_since_idx = max(0, min(int(role_data.get("dream_since_index") or 0), len(chat_hist)))
+    dream_end_idx = find_last_round_start(chat_hist)
+    recent_dialogues = chat_hist[dream_since_idx:dream_end_idx]
 
     if not recent_dialogues:
-        st.warning("💭 现在没有新的记忆碎片，先去和她说说话吧～")
+        if chat_hist:
+            st.toast("💭 需保留最新一轮聊天，暂时没有更早的新增记忆碎片可供闪回，先继续聊聊吧～")
+        else:
+            st.toast("💭 现在没有新的记忆碎片，先去和她说说话吧～")
         return
 
     # 拼接对话流水（仅保留纯文本，去除隔离印记）
@@ -1456,9 +1475,9 @@ def perform_dreaming(client, role_data, target_girl):
    - 我现在觉得和「玩家」之间的关系到了哪一步？我对他的情感是什么？
    - （请完全使用你的人设所持有的情感表达习惯，不引入任何外来风格。）
 
-2. **未解决的钩子事件**：
-   - 有没有什么约定、秘密、或者悬而未决的事情还在我的心头盘旋？
-   - （即使是焦虑或期待，也要用你自己人设独有的在意方式去呈现。）
+2. **身体对玩家的官能感受**：
+   - 我的身体现在对「玩家」的触碰、气息、温度、声音与靠近产生了怎样的本能反应？哪些部位还残留着酥麻、燥热、发紧、发软、湿润或隐秘的渴望？
+   - （请聚焦于具体、细腻的躯体知觉与官能记忆——肌肤的战栗、呼吸与体温的侵袭、私密处的隐秘应激与渴望，同时必须用你的人设所持有的感官措辞与内心坦白方式来呈现。）
 
 3. **人设认知图谱修正**：
    - 我对玩家（或其他人）的看法有没有发生改变？有什么原先的标签需要撕掉重写？
@@ -1511,12 +1530,15 @@ def perform_dreaming(client, role_data, target_girl):
     # 6. 存储闪回记忆与状态锚点
     if dream_result:
         role_data["dream_result"] = dream_result
-        role_data["dream_since_index"] = len(chat_hist)   # 下次闪回从最新消息后开始
+        role_data["dream_since_index"] = dream_end_idx   # 保留最新一轮聊天，下次闪回从最新一轮开始纳入
         # 清除旧的摘要记录，避免与梦境冲突
         if "summarized_history" in role_data:
             role_data["summarized_history"] = []
         save_local_data()
-        st.toast("💭 她的内心已经梳理完毕。回过神来，她会用新的认知接住你的下一句话。")
+        st.toast(
+            f"💭 她的内心已经梳理完毕（已闪回前 {dream_end_idx} 条消息，保留最新一轮聊天）。"
+            "回过神来，她会用新的认知接住你的下一句话。"
+        )
     else:
         st.error("内心整合失败，未保存任何结果。")
 
@@ -1941,11 +1963,11 @@ def build_single_chat_payload(role_data, target_girl, active_user_text):
 
     # 2️⃣ 内心闪回（若存在）：注入 5 模块结论 + 闪回之后的对话
     dream_result = role_data.get("dream_result", "")
-    dream_since_idx = role_data.get("dream_since_index", 0)
+    dream_since_idx = max(0, min(int(role_data.get("dream_since_index") or 0), len(single_msgs)))
     if dream_result and dream_since_idx > 0:
         dream_injection = (
             "💡【深层内心整合 —— 她刚刚在脑海中瞬间回顾后得出的结论】\n"
-            "以下是你上一轮内心闪回时梳理出的深层情感、未解开的芥蒂、对我的看法修正，"
+            "以下是你上一轮内心闪回时梳理出的深层情感、身体对我的官能感受、对我的看法修正，"
             "以及此刻你身体里残留的情绪基调。"
             "请将这些认知融入你的本能与接下来的反应，你并没有睡觉，时间完全没变，"
             "所以你一回过神来，就会直接按这些新认知接我的话。\n\n"
@@ -2668,11 +2690,13 @@ if st.sidebar.button("📦 立即总结当前历史（/compact）", use_containe
                                               force=True, context_window=ctx_window)
         if res_manual.get("compacted"):
             st.toast(
-                f"📦 总结完成：本次已将 {res_manual.get('span_messages', 0)} 条新增聊天"
-                f"合并进记忆块（当前共覆盖 {res_manual.get('cut', 0)} 条消息）。"
+                f"📦 总结完成：本次已将 {res_manual.get('span_messages', 0)} 条更早聊天"
+                f"合并进记忆块（当前共覆盖 {res_manual.get('cut', 0)} 条消息，已保留最新一轮聊天）。"
             )
         elif res_manual.get("reason") == "summary_failed":
             st.sidebar.error(f"总结失败：{res_manual.get('error')}")
+        elif res_manual.get("reason") == "keep_latest_round":
+            st.toast("📭 需保留最新一轮聊天，暂无更早的新增对话可总结。")
         else:
             st.toast("📭 历史还不够长，暂时无需总结。")
         st.rerun()
@@ -3432,11 +3456,13 @@ if user_input and user_input.strip().lower() in ("/compact", "／compact"):
                                                        DEFAULT_CONTEXT_WINDOW)))
         if res_cmd.get("compacted"):
             st.toast(
-                f"📦 总结完成：本次已将 {res_cmd.get('span_messages', 0)} 条新增聊天"
-                f"合并进记忆块（当前共覆盖 {res_cmd.get('cut', 0)} 条消息）。"
+                f"📦 总结完成：本次已将 {res_cmd.get('span_messages', 0)} 条更早聊天"
+                f"合并进记忆块（当前共覆盖 {res_cmd.get('cut', 0)} 条消息，已保留最新一轮聊天）。"
             )
         elif res_cmd.get("reason") == "summary_failed":
             st.error(f"总结失败：{res_cmd.get('error')}")
+        elif res_cmd.get("reason") == "keep_latest_round":
+            st.toast("📭 需保留最新一轮聊天，暂无更早的新增对话可总结。")
         else:
             st.toast("📭 历史还不够长，暂时无需总结。")
     st.rerun()
