@@ -1793,6 +1793,14 @@ def load_cloud_data():
                             role["last_word_batch"] = {}
                         if "word_miss_counts" not in role:
                             role["word_miss_counts"] = {}
+                        if "word_turn_index" not in role:
+                            role["word_turn_index"] = {}
+                        if "word_last_used" not in role:
+                            role["word_last_used"] = {}
+                        if "word_last_shown" not in role:
+                            role["word_last_shown"] = {}
+                        if "word_recent_history" not in role:
+                            role["word_recent_history"] = {}
 
                         # 🧠 DSH 式自动总结字段（旧存档兼容）
                         if "compaction_checkpoint" not in role:
@@ -1870,10 +1878,14 @@ def clear_current_chat_only():
             # 🚀【新增核心修复】：同时将隐秘肉体知觉面板重置回最纯净的常态，擦除过往剧情累积的数值
             role_ref["character_status"] = f"[{r_name}]\n阴道：干燥紧闭。\n乳头：平软未勃起。\n大腿内侧：皮肤处于常温状态。"
 
-            # 🎯 单聊专属：清空六维词库点名使用记录，让所有词的使用次数归零
+            # 🎯 单聊专属：清空六维词库轮转与冷却记录，让所有词的使用次数归零
             role_ref["word_usage_counts"] = {}
             role_ref["word_miss_counts"] = {}
             role_ref["last_word_batch"] = {}
+            role_ref["word_turn_index"] = {}
+            role_ref["word_last_used"] = {}
+            role_ref["word_last_shown"] = {}
+            role_ref["word_recent_history"] = {}
 
             # 🧠 清空聊天时一并清除 DSH 式记忆总结块与覆盖索引
             role_ref["compaction_checkpoint"] = ""
@@ -2030,10 +2042,15 @@ def build_single_chat_payload(role_data, target_girl, active_user_text):
     }
     active_protocol = protocol_map.get(selected_key, multi_reply_protocol)
 
-    # 🎯 六维词库随机点名，把本轮的指定词注入协议
-    current_word_batch = pick_word_batch(role_data)
+    # 🎯 六维词库轮转采样 + 近期高频避用词，追加为协议末尾独立调度卡
+    avoid_words = pick_avoid_words(role_data, style_key=selected_key)
+    current_word_batch = pick_word_batch(
+        role_data, style_key=selected_key, exclude_words=avoid_words
+    )
     role_data.setdefault("last_word_batch", {})[selected_key] = current_word_batch
-    active_protocol = inject_word_batch_into_protocol(active_protocol, current_word_batch)
+    active_protocol = inject_word_batch_into_protocol(
+        active_protocol, current_word_batch, avoid_words=avoid_words
+    )
 
     ultimate_user_content = (
         f"{narrative_anchor}"
@@ -2578,12 +2595,19 @@ style_learned_outro = (
 )
 
 # ==========================================
-# 💎 六维词库随机点名机制（仅单聊生效）
+# 💎 六维词库轮转调度机制（仅单聊生效）
 # ==========================================
 PROCESSED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "processed")
-WORDS_PER_DIMENSION = 15
+WORDS_PER_DIMENSION = 5       # 每维精选 5 词（少而精，避免 90 词稀释注意力）
+SHORT_WORD_MAX_LEN = 3        # ≤3 字归为短词，≥4 字归为特色短语
+SHORT_WORDS_QUOTA = 2         # 每维优先配 2 短词 + 3 特色短语（不足则互补）
+USED_COOLDOWN_TURNS = 6       # 回复中实际用过的词冷却 6 轮不进推荐池
+SHOWN_COOLDOWN_TURNS = 2      # 推过但未用的词冷却 2 轮防连续刷屏
+AVOID_RECENT_TURNS = 3        # 从最近 3 轮实际用过的词中提取避用热词
+AVOID_WORDS_LIMIT = 10        # 本轮避用热词上限 10 个
 WORD_DIMENSIONS = ["对话描写", "动作描写", "画面描写", "感官描写", "神态描写", "内心描写"]
 _processed_banks_cache = {}
+_WORD_PUNCT_RE = re.compile(r'[\s，。！？、…—～~\-.,!?“”"\'（）()《》【】\[\]：:；;·`]+')
 
 
 def _parse_dimension_banks_from_body(body):
@@ -2638,11 +2662,12 @@ def load_word_banks():
         return {}
 
 
-def get_active_word_banks():
+def get_active_word_banks(style_key=None):
     """返回当前文风对应的六维词库：优先 processed 文件中的同名块，其次当前注入的范本，最后回退 processed_1"""
+    sk = style_key or selected_key
     all_banks = load_word_banks()
-    if selected_key in all_banks:
-        return all_banks[selected_key]
+    if sk in all_banks:
+        return all_banks[sk]
     try:
         if refined_style_patch.strip():
             banks = _parse_dimension_banks_from_body(refined_style_patch)
@@ -2722,37 +2747,235 @@ if st.sidebar.button("📦 立即总结当前历史（/compact）", use_containe
         st.rerun()
 
 
-# ========== 自适应点名词降权：AI 连续不用就自动移出推荐池 ==========
-# 每个词记录“连续被点名但 AI 没用”的次数；满 3 次后自动降权，
-# 只有该维度可用词不足 10 个时，降权词才会按“3 次一档”的低分先放回来。
-# AI 一旦实际用到某个词，它的连续未用次数立刻清零，重新回到推荐池。
-MISS_EXCLUDE_THRESHOLD = 3
+# ========== 词库轮转调度：已用冷却 + 展示防粘连 + 全库扫描 + 避用热词 ==========
+# 1. 废除旧版“连续未用 3 次永久降权”，避免特色词全进冷宫、只剩万金油词反复打转；
+# 2. 改为“实际用过冷却 6 轮、推过未用冷却 2 轮”，按使用次数升序轮转，每维精选 5 词（短词+特色短语混合）；
+# 3. 每轮回复后扫描整个词库记录真实用量，并将最近 3 轮高频用词放进末尾【避用词】打断复读惯性。
 
 
-def pick_word_batch(role_data, n=WORDS_PER_DIMENSION):
-    """按使用次数挑词：优先未用词；AI 连续 3 次不用的词自动降权；用尽后补抽使用次数最少的词"""
-    banks = get_active_word_banks()
-    if not banks:
-        return {}
-    # 每个文风各自独立计数，切换文风不会串用
-    usage = (role_data.get("word_usage_counts") or {}).get(selected_key) or {}
-    miss = (role_data.get("word_miss_counts") or {}).get(selected_key) or {}
-    batch = {}
+def _normalize_word_text(text):
+    """去除常见标点与空白，便于匹配带省略号/轻微断句差异的短语。"""
+    return _WORD_PUNCT_RE.sub("", str(text or ""))
+
+
+def _word_used_in_text(word, raw_text, clean_text):
+    """判断词库词条是否在回复中实际使用：
+    - ≤4 字：原词或去标点后精确命中；
+    - ≥5 字：精确命中，或头尾各 2 字在局部窗口内按序出现且覆盖 ≥65% 字符（捕获轻微改写且不误伤同前缀短语）。
+    """
+    if not word or not raw_text:
+        return False
+    if word in raw_text:
+        return True
+    cw = _normalize_word_text(word)
+    if not cw:
+        return False
+    if cw in clean_text:
+        return True
+    if len(cw) >= 5:
+        head = cw[:2]
+        tail = cw[-2:]
+        max_span = len(cw) + 6
+        start = clean_text.find(head)
+        while start != -1:
+            tail_pos = clean_text.find(tail, start + 2, start + max_span)
+            if tail_pos != -1:
+                window = clean_text[start:tail_pos + 2]
+                matched_chars = sum(1 for ch in cw if ch in window)
+                if matched_chars / len(cw) >= 0.65:
+                    return True
+            start = clean_text.find(head, start + 1)
+    return False
+
+
+def _scan_text_against_banks(text, banks):
+    """扫描单段文本命中了当前词库中的哪些词条，返回 (matched_by_dim, matched_unique_list)。"""
+    clean_text = _normalize_word_text(text)
+    matched_by_dim = {}
+    matched_unique = []
+    seen = set()
     for dim in WORD_DIMENSIONS:
         words = banks.get(dim) or []
         if not words:
             continue
+        hits = []
+        for w in words:
+            if _word_used_in_text(w, text, clean_text):
+                hits.append(w)
+                if w not in seen:
+                    seen.add(w)
+                    matched_unique.append(w)
+        if hits:
+            matched_by_dim[dim] = hits
+    return matched_by_dim, matched_unique
+
+
+def _select_mixed_quota(candidates, count, short_quota=SHORT_WORDS_QUOTA):
+    """在保持候选优先级的前提下，按“短词 + 特色短语”配比抽取 count 个词，某类不足时自动互补。"""
+    if count <= 0 or not candidates:
+        return []
+    shorts = [w for w in candidates if len(_normalize_word_text(w)) <= SHORT_WORD_MAX_LEN]
+    longs = [w for w in candidates if len(_normalize_word_text(w)) > SHORT_WORD_MAX_LEN]
+    target_short = min(short_quota, count)
+    target_long = count - target_short
+    picked_short = shorts[:target_short]
+    picked_long = longs[:target_long]
+    picked = picked_short + picked_long
+    if len(picked) < count:
+        rem = count - len(picked)
+        if len(picked_short) < target_short:
+            picked.extend(longs[len(picked_long):len(picked_long) + rem])
+        else:
+            picked.extend(shorts[len(picked_short):len(picked_short) + rem])
+    return picked[:count]
+
+
+def pick_avoid_words(role_data, style_key=None, limit=AVOID_WORDS_LIMIT):
+    """从最近 AVOID_RECENT_TURNS 轮回复命中的词库词中，挑出最热的避用词（仅 ≥2 字词条，不误伤单字语气词）。"""
+    sk = style_key or selected_key
+    banks = get_active_word_banks(sk)
+    if not banks or limit <= 0:
+        return []
+
+    recent_turns = list((role_data.get("word_recent_history") or {}).get(sk) or [])
+    # 旧存档首次升级时自动回扫最近几条单聊助手回复，首轮即生效
+    if not recent_turns:
+        assistant_msgs = [
+            m for m in (role_data.get("chat_history") or [])
+            if isinstance(m, dict) and not m.get("from_group") and m.get("role") == "assistant"
+        ][-AVOID_RECENT_TURNS:]
+        for m in assistant_msgs:
+            _, hits = _scan_text_against_banks(clean_msg_content(m.get("content", "")), banks)
+            if hits:
+                recent_turns.append(hits)
+
+    if not recent_turns:
+        return []
+
+    window = recent_turns[-AVOID_RECENT_TURNS:]
+    freq = {}
+    recency = {}
+    for turn_offset, hits in enumerate(window):
+        for w in hits:
+            if len(_normalize_word_text(w)) < 2:
+                continue
+            freq[w] = freq.get(w, 0) + 1
+            recency[w] = turn_offset
+
+    if not freq:
+        return []
+
+    # 优先禁用：最近多轮反复出现的词 > 紧邻上一轮刚用过的词 > 较短的通用高频词
+    ranked = sorted(
+        freq.keys(),
+        key=lambda w: (-freq[w], -recency[w], len(_normalize_word_text(w)), random.random()),
+    )
+    return ranked[:limit]
+
+
+def pick_word_batch(role_data, n=WORDS_PER_DIMENSION, style_key=None, exclude_words=None):
+    """已用冷却 + 展示防粘连 + 轮转抽样：每维精选 n 词（短词/特色短语配比），保证全词库均衡轮转。"""
+    sk = style_key or selected_key
+    banks = get_active_word_banks(sk)
+    if not banks:
+        return {}
+
+    usage = (role_data.get("word_usage_counts") or {}).get(sk) or {}
+    last_used_all = (role_data.get("word_last_used") or {}).get(sk) or {}
+    last_shown_all = (role_data.get("word_last_shown") or {}).get(sk) or {}
+    cur_turn = int((role_data.get("word_turn_index") or {}).get(sk) or 0) + 1
+    avoid_set = set(exclude_words or [])
+
+    batch = {}
+    for dim in WORD_DIMENSIONS:
+        raw_words = banks.get(dim) or []
+        if not raw_words:
+            continue
+        # 去重保持原顺序
+        words = list(dict.fromkeys(raw_words))
         dim_usage = usage.get(dim) or {}
-        dim_miss = miss.get(dim) or {}
-        low_miss = [w for w in words if dim_miss.get(w, 0) < MISS_EXCLUDE_THRESHOLD]
-        high_miss = [w for w in words if dim_miss.get(w, 0) >= MISS_EXCLUDE_THRESHOLD]
-        # 正常词：未用优先（随机），其次使用次数少；同一档内随机打散
-        low_miss.sort(key=lambda w: (dim_usage.get(w, 0), random.random()))
-        # 降权词：按“连续未用次数/3”的档位从低到高，档位相同随机
-        high_miss.sort(key=lambda w: (dim_miss.get(w, 0) // MISS_EXCLUDE_THRESHOLD,
-                                     dim_usage.get(w, 0), random.random()))
-        batch[dim] = (low_miss + high_miss)[:n]
+        dim_last_used = last_used_all.get(dim) or {}
+        dim_last_shown = last_shown_all.get(dim) or {}
+
+        tier_fresh = []        # 既不在已用冷却期，也不在刚展示防粘连期
+        tier_shown_cool = []   # 未进已用冷却，但最近 2 轮刚推过（仅兜底）
+        tier_used_cool = []    # 最近 6 轮实际用过或在本轮避用表（最后兜底）
+
+        for w in words:
+            lu = dim_last_used.get(w)
+            ls = dim_last_shown.get(w)
+            in_used_cool = (w in avoid_set) or (lu is not None and (cur_turn - lu) <= USED_COOLDOWN_TURNS)
+            in_shown_cool = (ls is not None and (cur_turn - ls) <= SHOWN_COOLDOWN_TURNS)
+            if in_used_cool:
+                tier_used_cool.append(w)
+            elif in_shown_cool:
+                tier_shown_cool.append(w)
+            else:
+                tier_fresh.append(w)
+
+        tier_fresh.sort(key=lambda w: (dim_usage.get(w, 0), random.random()))
+        tier_shown_cool.sort(key=lambda w: (dim_last_shown.get(w, 0), dim_usage.get(w, 0), random.random()))
+        tier_used_cool.sort(key=lambda w: (dim_last_used.get(w, 0), dim_usage.get(w, 0), random.random()))
+
+        picked = _select_mixed_quota(tier_fresh, n)
+        if len(picked) < n:
+            picked_set = set(picked)
+            need = n - len(picked)
+            short_have = sum(1 for w in picked if len(_normalize_word_text(w)) <= SHORT_WORD_MAX_LEN)
+            rem_short_quota = max(0, SHORT_WORDS_QUOTA - short_have)
+            cand_t1 = [w for w in tier_shown_cool if w not in picked_set]
+            picked.extend(_select_mixed_quota(cand_t1, need, short_quota=rem_short_quota))
+        if len(picked) < n:
+            picked_set = set(picked)
+            need = n - len(picked)
+            cand_t2 = [w for w in tier_used_cool if w not in picked_set and w not in avoid_set]
+            picked.extend(cand_t2[:need])
+
+        if picked:
+            random.shuffle(picked)
+            batch[dim] = picked
     return batch
+
+
+def record_word_usage_after_reply(role_data, reply_text, shown_batch=None, style_key=None):
+    """每轮单聊回复完成后：全词库扫描真实用词，更新使用频次、已用冷却轮次、展示轮次与近期热词窗口。"""
+    sk = style_key or selected_key
+    banks = get_active_word_banks(sk)
+    if not banks:
+        return
+
+    turn_store = role_data.setdefault("word_turn_index", {})
+    cur_turn = int(turn_store.get(sk) or 0) + 1
+    turn_store[sk] = cur_turn
+
+    # 1. 记录本轮展示过的推荐词，防连续两轮重复推同一批词
+    if shown_batch:
+        shown_store = role_data.setdefault("word_last_shown", {})
+        style_shown = shown_store.setdefault(sk, {})
+        for dim, words in shown_batch.items():
+            dim_shown = style_shown.setdefault(dim, {})
+            for w in words:
+                dim_shown[w] = cur_turn
+
+    # 2. 全词库扫描本轮回复实际写出的词条
+    matched_by_dim, matched_unique = _scan_text_against_banks(reply_text, banks)
+    usage_store = role_data.setdefault("word_usage_counts", {})
+    style_usage = usage_store.setdefault(sk, {})
+    last_used_store = role_data.setdefault("word_last_used", {})
+    style_last_used = last_used_store.setdefault(sk, {})
+
+    for dim, hits in matched_by_dim.items():
+        dim_usage = style_usage.setdefault(dim, {})
+        dim_last_used = style_last_used.setdefault(dim, {})
+        for w in hits:
+            dim_usage[w] = dim_usage.get(w, 0) + 1
+            dim_last_used[w] = cur_turn
+
+    # 3. 滚动保存最近 AVOID_RECENT_TURNS 轮命中的词，供下一轮生成避用表
+    hist_store = role_data.setdefault("word_recent_history", {})
+    style_hist = list(hist_store.get(sk) or [])
+    style_hist.append(matched_unique)
+    hist_store[sk] = style_hist[-AVOID_RECENT_TURNS:]
 
 
 DIMENSION_LABELS = {
@@ -2764,47 +2987,30 @@ DIMENSION_LABELS = {
     "内心描写": "内心",
 }
 
-DIMENSION_ANCHORS = {
-    "对话描写": ["对话描写词库", "【对话】交锋", "【官能对话描写】范例"],
-    "动作描写": ["动作描写词库", "【动作】串联", "【官能动作描写】范例"],
-    "画面描写": ["画面描写词库", "【画面】定场", "【官能画面描写】范例"],
-    "感官描写": ["感官描写词库", "【感官】穿插", "【感官描写】范例"],
-    "神态描写": ["神态描写词库", "【神态】先行", "【神态描写】范例"],
-    "内心描写": ["内心描写词库", "用一句【心理】风格的句子", "用一句话写角色的当前最直接的想法", "心理锚点开场"],
-}
 
-
-def inject_word_batch_into_protocol(protocol_text, batch):
-    """把本轮点名词汇直接嵌进协议中每个维度对应的段落里"""
-    if not batch:
+def inject_word_batch_into_protocol(protocol_text, batch, avoid_words=None):
+    """在叙事协议最末尾追加独立的【🎯 本轮用词调度】卡（推荐词 + 避用热词），对所有文风协议统一生效。"""
+    if not batch and not avoid_words:
         return protocol_text
-    lines = protocol_text.split("\n")
-    for dim, words in batch.items():
-        if not words:
-            continue
-        line_idx = None
-        for anchor in DIMENSION_ANCHORS.get(dim, []):
-            for i, line in enumerate(lines):
-                if anchor in line:
-                    line_idx = i
-                    break
-            if line_idx is not None:
-                break
-        if line_idx is None:
-            continue
-        label = DIMENSION_LABELS.get(dim, dim)
-        word_text = "、".join(words)
-        line = lines[line_idx]
-        # 优先插到“XX描写词库NNN个词条）”的括号内，紧跟词库说明
-        m = re.search(rf'({re.escape(dim)}词库\d+个词条)）', line)
-        if m:
-            lines[line_idx] = line[:m.end(1)] + f"｜本轮参考{label}用词（按场景合理使用，不强行凑词）：{word_text}" + line[m.end(1):]
-        else:
-            tail = line.rstrip()
-            if tail.endswith(("。", "；", "，")):
-                tail = tail[:-1]
-            lines[line_idx] = tail + f"。本轮参考{label}用词（按场景合理使用，不强行凑词）：{word_text}"
-    return "\n".join(lines)
+    if not str(protocol_text or "").strip():
+        return protocol_text
+
+    card_lines = ["", "---", "【🎯 本轮用词调度】"]
+    if batch:
+        card_lines.append(
+            "• 优先选用（本轮新鲜采样，每个维度按当下场景自然融入 1~2 个，可微调语序，不生硬堆砌）："
+        )
+        for dim in WORD_DIMENSIONS:
+            words = batch.get(dim)
+            if not words:
+                continue
+            label = DIMENSION_LABELS.get(dim, dim)
+            card_lines.append(f"  - {label}：{'、'.join(words)}")
+    if avoid_words:
+        card_lines.append(
+            f"• 🚫 本轮避用（前几轮刚用过，本轮请换词表达，禁止直接复用）：{'、'.join(avoid_words)}"
+        )
+    return protocol_text.rstrip() + "\n" + "\n".join(card_lines) + "\n"
 
 
 multi_reply_protocol = (
@@ -3877,7 +4083,7 @@ else:
                                 max_tokens=8192,
                                 timeout=60.0,
                                 temperature=1.0,
-                                frequency_penalty=0.1,
+                                frequency_penalty=0.25,
                                 extra_body={"thinking": {"type": "enabled"}}
                             )
 
@@ -3952,8 +4158,8 @@ else:
                                 save_local_data()
                                 full_story_response = ""
                                 loop_count = 0
-                                loop_payload = build_single_chat_payload(
-                                    role_data, target_girl, active_user_text)[0]
+                                loop_payload, current_word_batch = build_single_chat_payload(
+                                    role_data, target_girl, active_user_text)
                                 with response_placeholder.container():
                                     st.markdown("📦 *早期历史已总结完毕，正在重新演绎本轮…*")
                                 continue
@@ -3971,22 +4177,13 @@ else:
                     full_story_response = re.sub(r'^\[.*?\]', '', full_story_response).strip()
                     full_story_response = re.sub(r'^【.*?】', '', full_story_response).strip()
 
-                # 🎯 单聊专属：核对本轮点名用词的实际使用情况并累计次数；
-                #    用到的词 +1 并清零连续未用次数，没用到的词连续未用次数 +1（满 3 次自动降权）
-                if current_word_batch:
-                    usage_store = role_data.setdefault("word_usage_counts", {})
-                    style_usage = usage_store.setdefault(selected_key, {})
-                    miss_store = role_data.setdefault("word_miss_counts", {})
-                    style_miss = miss_store.setdefault(selected_key, {})
-                    for dim, words in current_word_batch.items():
-                        dim_usage = style_usage.setdefault(dim, {})
-                        dim_miss = style_miss.setdefault(dim, {})
-                        for w in words:
-                            if w in full_story_response:
-                                dim_usage[w] = dim_usage.get(w, 0) + 1
-                                dim_miss[w] = 0
-                            else:
-                                dim_miss[w] = dim_miss.get(w, 0) + 1
+                # 🎯 单聊专属：全词库扫描本轮回复的真实用词，更新频次、已用/展示冷却轮次与近期避用热词窗口
+                record_word_usage_after_reply(
+                    role_data,
+                    full_story_response,
+                    shown_batch=current_word_batch,
+                    style_key=st.session_state.get("selected_style_key", "processed_1"),
+                )
 
                 with response_placeholder.container():
                     st.markdown(novel_text_formatter(full_story_response), unsafe_allow_html=True)
