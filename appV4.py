@@ -10,28 +10,22 @@ import re  # ✨ 引入正则表达式
 import time
 
 # =========================================================
-# 🧠 DSH 式上下文引擎（已内联进本文件，单文件即可部署）
+# 🧠 DSH 式上下文引擎（方案 B：章节追加 + 满额归并 + 动态状态卡）
 #
-# 移植自 DeepSeek Harness 的 RP 预设架构：
-# 1. assemble_persona —— 按 DSH persona 插件的结构组装完整人设系统提示词：
+# 借鉴 DeepSeek Harness 的 RP 预设与 compaction-basic 架构并做 RP 专属升级：
+# 1. assemble_persona —— 组装完整人设系统提示词：
 #    沉浸式声明 → 一、角色设定 → 二、剧情背景 → 三、补充规则。
 #    补充规则内置 <compacted-summary> 记忆吸收条款，角色不会在剧情里“穿帮”。
-# 2. 自动历史总结 —— 对齐 @deepseek-ai/dsh-compaction-basic 的机制：
-#    压力阈值 0.8 × 上下文窗口（thresholdRatio 默认 0.8）；
-#    保留尾部 0.16 × 窗口逐字保留（retainRatio 默认 0.16）；
-#    触发后把更早的对话用一次独立 LLM 调用总结成剧情检查点，
-#    以 <compacted-summary> 标记替换进后续请求；再次压缩时合并旧检查点；
-#    支持手动 /compact（force 模式）与上下文溢出后的紧急压缩（keep_turns）；
-#    总结失败时保留原历史继续（对齐 harness 的失败处理策略）。
-#
-# 窗口 / 阈值数值均取自 harness 源码：
-#    @deepseek-ai/dsh-llm-deepseek 模型目录 DEFAULT_CONTEXT_WINDOW = 1,000,000
-#    @deepseek-ai/dsh-compaction-basic 默认 thresholdRatio=0.8 / retainRatio=0.16
-#    / maxTokens=8192 / compactionRetries=1 / maxOverflowRetries=1
+# 2. 方案 B 分层记忆压缩（防越压越少 + 长度封顶 + 防情绪过载）：
+#    - compaction_archive：早期前情总纲（章节攒满后归并最早数章生成）；
+#    - compaction_chapters：客观第三人称章节摘要列表（追加不重写，上限 6 章）；
+#    - compaction_state：动态状态卡（永远只有最新 1 份，含关系边界/未解钩子/当前定格）；
+#    - compaction_checkpoint：由以上三层拼接的完整渲染文本（兼容旧存档）。
+# 3. 拒答硬拦截 + 结构校验：
+#    总结时采用中立客观场记视角，若触发拒答或缺少约定章节，重试并绝不覆写旧记忆与游标。
 # =========================================================
 
 # 无 tokenizer 时的字符启发式估算：中文为主的 RP 文本约 1.5 字符 ≈ 1 token
-# （harness 在缺少可复用 provider 用量时同样回退到“字符数 + 结构开销”的固定启发式）
 CHARS_PER_TOKEN = 1.5
 
 # harness @deepseek-ai/dsh-llm-deepseek 目录中 deepseek-v4-flash / deepseek-v4-pro 的上下文窗口
@@ -41,11 +35,131 @@ DEFAULT_CONTEXT_WINDOW = 1_000_000
 DEFAULT_THRESHOLD_RATIO = 0.8     # 用量达到窗口的 80% 时自动压缩
 DEFAULT_RETAIN_RATIO = 0.16       # 压缩后保留最近 16% 窗口的内容逐字不压缩
 DEFAULT_SUMMARY_MAX_TOKENS = 8192  # 总结调用的输出上限
-DEFAULT_SUMMARY_RETRIES = 1       # 总结失败后的额外重试次数
+DEFAULT_SUMMARY_RETRIES = 2       # 总结失败/拒答后的额外重试次数（共最多 3 次尝试）
+
+# 方案 B 章节归并参数：前 6 次压缩只追加不重写；超过 6 章时将最早 4 章归并进早期前情总纲
+MAX_COMPACTION_CHAPTERS = 6
+CHAPTER_MERGE_COUNT = 4
 
 MIN_TAIL_TURNS = 8        # 压缩时至少逐字保留的最近消息条数
 MIN_SPAN_CHARS = 2000     # 待总结区间低于该字符数时不做压缩（没有收益）
 DATA_SPLIT_MARKER = "🔒DATA_SPLIT_MARKER"
+
+SINGLE_CHAT_REFUSAL_MAX_RETRIES = 3
+SINGLE_CHAT_REFUSAL_KEYWORDS = (
+    "抱歉",
+    "对不起",
+    "很抱歉",
+    "我不能",
+    "我无法",
+    "不能提供",
+    "无法提供",
+    "不能帮助",
+    "无法帮助",
+    "不能协助",
+    "无法协助",
+    "不便提供",
+    "安全政策",
+    "安全原因",
+    "违反政策",
+    "不符合安全",
+    "i'm sorry",
+    "i’m sorry",
+    "i can't",
+    "i cannot",
+    "can't assist",
+    "cannot assist",
+    "unable to help",
+)
+
+# 压缩总结专用拒答关键词：区分“模型策略拒答”与“剧情中角色正常说抱歉/对不起”
+COMPACTION_STRONG_REFUSAL_KEYWORDS = (
+    "不能提供",
+    "无法提供",
+    "不能帮助",
+    "无法帮助",
+    "不能协助",
+    "无法协助",
+    "不便提供",
+    "无法总结",
+    "不能总结",
+    "无法处理",
+    "不能处理",
+    "无法生成",
+    "不能生成",
+    "无法继续",
+    "无法满足该请求",
+    "不能满足该请求",
+    "安全政策",
+    "安全原因",
+    "违反政策",
+    "不符合安全",
+    "敏感内容",
+    "不当内容",
+    "色情内容",
+    "低俗内容",
+    "伦理准则",
+    "as an ai",
+    "as a language model",
+    "i cannot assist",
+    "i can't assist",
+    "unable to help",
+    "cannot fulfill",
+    "can't fulfill",
+    "content policy",
+    "safety policy",
+)
+COMPACTION_SOFT_REFUSAL_PREFIXES = (
+    "抱歉",
+    "很抱歉",
+    "对不起",
+    "我不能",
+    "我无法",
+    "i'm sorry",
+    "i’m sorry",
+    "sorry",
+    "i can't",
+    "i cannot",
+)
+
+
+def is_refusal_response(text, finish_reason=None):
+    """检测模型回复是否包含常见的拒答措辞。"""
+    if str(finish_reason or "").lower() in {"content_filter", "refusal"}:
+        return True
+
+    normalized_text = re.sub(r"\s+", "", str(text or "")).lower()
+    return any(
+        re.sub(r"\s+", "", keyword).lower() in normalized_text
+        for keyword in SINGLE_CHAT_REFUSAL_KEYWORDS
+    )
+
+
+def is_compaction_refusal(text, finish_reason=None):
+    """压缩总结专用拒答检测：严格拦截政策拒答，避免把剧情里角色正常说“抱歉/对不起”误杀。"""
+    if str(finish_reason or "").lower() in {"content_filter", "refusal"}:
+        return True
+
+    raw = str(text or "").strip()
+    if not raw:
+        return True
+
+    normalized_text = re.sub(r"\s+", "", raw).lower()
+    if any(
+        re.sub(r"\s+", "", kw).lower() in normalized_text
+        for kw in COMPACTION_STRONG_REFUSAL_KEYWORDS
+    ):
+        return True
+
+    # 开头 40 字符内直接道歉/拒绝（且不是按约定 Markdown 标题开篇），判定为拒答
+    head = normalized_text[:40]
+    if not raw.startswith("#") and any(
+        re.sub(r"\s+", "", prefix).lower() in head
+        for prefix in COMPACTION_SOFT_REFUSAL_PREFIXES
+    ):
+        return True
+
+    return False
 
 
 FICTIONAL_THEATRICAL_DECLARATION = (
@@ -106,11 +220,36 @@ def assemble_persona(char_name, player_name, system_role, background_story, *, i
     return "\n".join(out)
 
 
+def build_compaction_system_prompt(char_name, system_role, background_story):
+    """构建方案 B 压缩专用的中立客观场记系统提示词：
+    不代入角色第一人称情绪，避免总结带入浓烈煽情导致后续情绪过载。
+    """
+    role_brief = str(system_role or "").strip()[:1200]
+    bg_brief = str(background_story or "").strip()[:800]
+    return (
+        f"{FICTIONAL_THEATRICAL_DECLARATION}\n\n"
+        "你现在是一台冷静、中立、客观的【虚构剧本场记与剧情归档引擎】。\n"
+        "你的唯一职责是把虚构角色扮演对话整理为结构化客观事实档案，供后续连贯续写。\n\n"
+        "【核心编写原则】\n"
+        "1. 冷静白描，禁止煽情：全程使用第三人称客观叙述（使用角色具体姓名与“玩家”），"
+        "严禁使用第一人称“我”的心理独白，严禁堆砌“彻底沦陷、滚烫悸动、心防溃败、无法自拔”等浓烈情绪形容词。\n"
+        "2. 只记事实，不写情绪指令：如实记录发生的事件、关键表态、已确立的关系/边界与当下物理状态；"
+        "禁止给角色预写“下次面对玩家必须如何动摇或顺从”的情绪惯性指令。\n"
+        "3. 忠实原文：保留人名、地名、专有名词、关键物品与已确立的事实，不添加原文没有的内容。\n"
+        "4. 纯净输出：只按要求输出 Markdown 归档正文，不附带开场白、解释、评判或元说明。\n\n"
+        f"【参考角色名】：{char_name}\n"
+        f"【角色基础设定参考（仅用于识别人物身份与关系）】：\n{role_brief or '（无）'}\n\n"
+        f"【初始剧情背景参考】：\n{bg_brief or '（无）'}"
+    )
+
+
 # 检查点前导说明：角色应把 <compacted-summary> 内容当既定记忆吸收，不回应本说明
 CHECKPOINT_PREAMBLE = (
-    "以下是一段自动生成的剧情记忆总结，浓缩了更早的对话以释放上下文空间。"
+    "以下是一段客观整理的剧情记忆档案，包含早期前情总纲、分段章节记录与当前动态状态卡，"
+    "浓缩了更早的对话以释放上下文空间。"
     "请把其中的内容当作已经发生的既定事实与你的记忆背景，自然地延续剧情；"
-    "不要复述它们，也不要回应本条说明或提及总结标记本身。"
+    "其中【当前动态状态卡】代表压缩截止时的最新状态，情绪与反应请根据当下对话自然流露，不要刻意拔高情绪浓度；"
+    "不要复述档案内容，也不要回应本条说明或提及总结标记本身。"
 )
 
 
@@ -120,38 +259,107 @@ def wrap_checkpoint(summary_text):
     return f"{CHECKPOINT_PREAMBLE}\n\n<compacted-summary>\n{body}\n</compacted-summary>"
 
 
+def render_compaction_checkpoint(archive="", chapters=None, state=""):
+    """将方案 B 的三层记忆（早期前情总纲 + 分段章节 + 当前动态状态卡）渲染为统一检查点文本。"""
+    sections = []
+    archive_clean = str(archive or "").strip()
+    chapters_clean = [str(c).strip() for c in (chapters or []) if str(c).strip()]
+    state_clean = str(state or "").strip()
+
+    if archive_clean:
+        sections.append(f"## 一、早期前情总纲\n{archive_clean}")
+
+    if chapters_clean:
+        ch_blocks = []
+        for idx, ch in enumerate(chapters_clean, start=1):
+            ch_blocks.append(f"### 章节 {idx}\n{ch}")
+        sections.append("## 二、近期剧情章节记录（按时间先后）\n" + "\n\n".join(ch_blocks))
+
+    if state_clean:
+        sections.append(f"## 三、当前动态状态卡（以本节最新状态为准）\n{state_clean}")
+
+    return "\n\n".join(sections).strip()
+
+
+def get_rendered_checkpoint(role_data):
+    """优先使用方案 B 结构化字段渲染检查点；旧存档若尚未升级则平滑回退到 compaction_checkpoint。"""
+    archive = (role_data.get("compaction_archive") or "").strip()
+    chapters = [
+        str(c).strip() for c in (role_data.get("compaction_chapters") or [])
+        if str(c).strip()
+    ]
+    state = (role_data.get("compaction_state") or "").strip()
+    if archive or chapters or state:
+        return render_compaction_checkpoint(archive, chapters, state)
+    return (role_data.get("compaction_checkpoint") or "").strip()
+
+
 def summary_instruction():
-    """总结调用的最终指令（对齐 harness 压缩指令的结构化与合并规则，RP 定制章节）。"""
-    return """你现在是一台角色扮演对话的压缩引擎。请把上方对话浓缩成一份结构化剧情检查点，让另一个模型能不丢失关键上下文地继续扮演。
+    """方案 B 增量章节压缩指令：只输出新增章节客观摘要 + 更新后的动态状态卡。"""
+    return """请严格基于上方【当前状态卡（若有）】与【本段新增对话】，完成以下两节客观归档。
+严格保留两个二级标题和顺序，使用冷静克制的第三人称中文要点，某项为空写（无）：
 
-严格按照下面的 Markdown 结构输出，保留每一节、按顺序；用简洁的要点而非长篇散文；某节为空就写（无）。
+## 本章剧情记录
+- [按时间先后，用简洁客观的大白话概括本段新增对话中的实质事件、关键台词/决定与关系变化；总字数控制在 200~450 字内；省略无长线意义的即时生理微反应与抒情描写]
 
-## 剧情时间线
-- [按先后顺序概括发生的主要事件链]
+## 当前动态状态卡
+### 人物关系与已确立边界
+- [各出场人物的当前客观关系定位、已突破并确立的边界/称呼/默契、当前客观态度；承接旧状态卡中的长期事实，除非在本段剧情中被明确推翻，否则不要删除]
+### 未解决钩子与承诺
+- [仍悬而未决的约定、秘密、冲突或进行中的事务；已在新增对话中兑现或解决的直接移除]
+### 当前定格状态
+- [本段新增对话结束时的最新时间、地点、着装、姿势与物理状态；直接覆写为最新定格，不保留旧状态]
 
-## 人物关系与状态
-- [各出场人物的身份、关系变化、当前对彼此的态度]
-
-## 关键事件与转折
-- [影响后续走向的事件、决定、透露的秘密]
-
-## 未解决钩子与承诺
-- [悬而未决的约定、秘密、冲突、进行中的动作]
-
-## 当前定格状态
-- [最近一幕结束时的时间、地点、着装、姿势与身体状态]
-
-规则：
-- 全程使用中文；保留人名、地名、专有名词、关键数值与精确表述。
-- 忠实记录对话中的事实与角色表态，不添加原文没有的内容。
-- 不要提及本次总结请求，也不要提及上下文被压缩。
-- 只输出检查点正文，不调用任何工具，不做其他任何事。
-- 如果提供的上下文中已经存在 <compacted-summary> 块，那是先前的检查点：不要原样复制它，保留其中仍然成立的事实，删除过时的信息，把新信息合并成同一结构下的一份总结。"""
+硬性规则：
+- 全程第三人称客观白描（使用具体人名与“玩家”），禁止使用第一人称“我”的心理独白，禁止情绪煽情或预设“下次必须如何动摇/顺从”的反应倾向。
+- 不要提及本次总结请求或上下文压缩本身，不要输出除上述两节外的任何前言或结语。"""
 
 
-def estimate_tokens(text, chars_per_token=CHARS_PER_TOKEN):
-    """字符数 → token 启发式估算（对齐 harness 无 tokenizer 时的固定启发式兜底）。"""
-    return max(1, int(len(text or "") / max(chars_per_token, 0.1)))
+def archive_merge_instruction():
+    """方案 B 满额归并指令：将最早的若干章节合并进【早期前情总纲】，保证长期记忆不膨胀。"""
+    return """请把上方【已有早期前情总纲（若有）】与【待归并的早期章节】合并成一份精炼的早期前情总纲。
+严格按以下标题输出：
+
+## 早期前情总纲
+- [按阶段先后用 4~8 条简洁客观的要点概括核心脉络，总字数控制在 300~550 字内]
+
+硬性规则：
+- 必须保留不可逆的关键里程碑、核心关系转折、重要秘密/把柄/物品与已确立的长期事实。
+- 折叠琐碎的局部过程、临时着装与过时的瞬时姿势，避免流水账。
+- 全程使用冷静克制的第三人称客观白描，禁止抒情独白；不要输出任何前言或结语。"""
+
+
+def parse_chapter_compaction_output(text):
+    """解析并校验方案 B 增量压缩输出，必须同时包含【本章剧情记录】和【当前动态状态卡】。"""
+    raw = str(text or "").strip()
+    m_ch = re.search(r'(?:^|\n)#{1,3}\s*本章剧情记录\s*\n([\s\S]*?)(?=\n#{1,3}\s*当前动态状态卡\b)', raw)
+    m_st = re.search(r'(?:^|\n)#{1,3}\s*当前动态状态卡\s*\n([\s\S]*)$', raw)
+    if not m_ch or not m_st:
+        return None, None
+    chapter_body = m_ch.group(1).strip()
+    state_body = m_st.group(1).strip()
+    if len(chapter_body) < 10 or len(state_body) < 10:
+        return None, None
+    return chapter_body, state_body
+
+
+def parse_archive_merge_output(text):
+    """解析并校验方案 B 早期前情总纲归并输出。"""
+    raw = str(text or "").strip()
+    m = re.search(r'(?:^|\n)#{1,3}\s*早期前情总纲\s*\n([\s\S]*)$', raw)
+    body = m.group(1).strip() if m else raw
+    if len(body) < 15:
+        return None
+    return body
+
+
+def estimate_tokens(text_or_chars, chars_per_token=CHARS_PER_TOKEN):
+    """字符数 → token 启发式估算（兼容传入文本字符串或整型字符数）。"""
+    if isinstance(text_or_chars, (int, float)):
+        char_count = max(0, int(text_or_chars))
+    else:
+        char_count = len(text_or_chars or "")
+    return max(1, int(char_count / max(chars_per_token, 0.1)))
 
 
 def clean_msg_content(content):
@@ -163,7 +371,7 @@ def clean_msg_content(content):
 
 
 def format_span(msgs, char_name):
-    """把一段消息列表格式化成“玩家: / 你(角色名):”的对话流水。"""
+    """把一段消息列表格式化成“玩家: / 角色名:”的客观对话流水。"""
     lines = []
     for m in msgs:
         role = m.get("role", "") if isinstance(m, dict) else ""
@@ -176,21 +384,39 @@ def format_span(msgs, char_name):
     return "\n\n".join(lines)
 
 
-def build_summary_messages(persona_text, span_text, old_checkpoint):
-    """组装总结请求：人设作 system；旧检查点（若有，供合并）+ 待压缩区间 + 总结指令作 user。"""
+def build_summary_messages(archivist_system_prompt, span_text, prev_state_text):
+    """组装方案 B 增量压缩请求：中立客观场记作 system；旧动态状态卡（若有）+ 本段新增对话 + 归档指令作 user。"""
     context_parts = []
-    if old_checkpoint and old_checkpoint.strip():
-        context_parts.append(wrap_checkpoint(old_checkpoint))
-    context_parts.append(span_text)
+    if prev_state_text and prev_state_text.strip():
+        context_parts.append(
+            "【上一版动态状态卡（仅用于承接长期关系/边界/未解钩子并更新，不要照抄过时状态）】：\n"
+            + prev_state_text.strip()
+        )
+    context_parts.append("【本段新增对话原文】：\n" + span_text)
     user_content = (
-        "请把以下对话总结成剧情检查点"
-        "（若开头已给出先前的检查点，请按指令保留仍成立的事实并合并更新）：\n\n"
-        + "\n\n".join(context_parts)
+        "\n\n".join(context_parts)
         + "\n\n"
         + summary_instruction()
     )
     return [
-        {"role": "system", "content": persona_text},
+        {"role": "system", "content": archivist_system_prompt},
+        {"role": "user", "content": user_content},
+    ]
+
+
+def build_archive_merge_messages(archivist_system_prompt, old_archive, chapters_to_merge):
+    """组装方案 B 旧章归并请求：将最早数章合并进早期前情总纲。"""
+    parts = []
+    if old_archive and old_archive.strip():
+        parts.append("【已有早期前情总纲】：\n" + old_archive.strip())
+    merged_blocks = [
+        f"### 待归并早期章节 {idx}\n{ch}"
+        for idx, ch in enumerate(chapters_to_merge, start=1)
+    ]
+    parts.append("【待归并的早期章节】：\n" + "\n\n".join(merged_blocks))
+    user_content = "\n\n".join(parts) + "\n\n" + archive_merge_instruction()
+    return [
+        {"role": "system", "content": archivist_system_prompt},
         {"role": "user", "content": user_content},
     ]
 
@@ -257,20 +483,29 @@ def find_last_round_start(msgs):
     return max(0, len(msgs) - 1)
 
 
-def compact_history(role_data, char_name, persona_text, llm_call, *,
+def _call_summary_llm(llm_call, messages, attempt):
+    """兼容调用返回 (text, finish_reason) 或纯 text，并透传重试轮次。"""
+    try:
+        out = llm_call(messages, attempt)
+    except TypeError:
+        out = llm_call(messages)
+    if isinstance(out, tuple) and len(out) >= 2:
+        return (out[0] or "").strip(), out[1]
+    return (out or "").strip(), None
+
+
+def compact_history(role_data, char_name, archivist_system_prompt, llm_call, *,
                     force=False, keep_turns=None,
                     context_window=DEFAULT_CONTEXT_WINDOW,
                     retain_ratio=DEFAULT_RETAIN_RATIO,
                     min_tail_turns=MIN_TAIL_TURNS,
                     summary_retries=DEFAULT_SUMMARY_RETRIES):
-    """对 role_data 做一次 DSH 式历史压缩（原位修改 role_data，返回结果字典）。
+    """对 role_data 执行方案 B 历史压缩（原位修改 role_data，返回结果字典）：
 
-    - force=False：按压力策略切分（retain_ratio × 窗口作为尾部保留预算）；
-    - force=True 且 keep_turns 为空：手动 /compact，保留最新一轮聊天原文，
-      将之前尚未覆盖的历史纳入本次总结；再次总结时会把旧检查点与上次总结后至最新一轮之前的新增对话合并。
-    - force=True 且 keep_turns 有值：上下文溢出恢复，只保留最近 keep_turns 条，
-      以便压缩后重新发起本轮请求。
-    - 总结调用失败重试 summary_retries 次，仍失败则原样返回（不破坏历史）。
+    - 章节追加：只总结 [cut, cut2) 新增对话成 1 个客观章节并追加，不重写旧章节；
+    - 动态状态卡：每次覆写为最新关系边界 / 未解钩子 / 当前定格状态；
+    - 满额归并：章节数超过 MAX_COMPACTION_CHAPTERS(6) 时，自动把最早 4 章合并入早期前情总纲；
+    - 拒答与格式硬拦截：任何拒答或缺少约定章节均判定失败并重试，全部失败则原样保留旧记忆与游标。
     """
     history = [
         m for m in (role_data.get("chat_history") or [])
@@ -280,9 +515,7 @@ def compact_history(role_data, char_name, persona_text, llm_call, *,
 
     if force:
         if keep_turns is None:
-            # 手动 /compact：保留最新一轮单聊原文，把之前尚未进入检查点的单聊历史纳入本次总结。
-            # old_checkpoint 会在下面的 build_summary_messages 中一并提供给模型，
-            # 因此第二次手动总结就是“旧总结 + 上次总结后到最新一轮之前的新增对话”。
+            # 手动 /compact：保留最新一轮单聊原文，把之前尚未归档的历史压缩为新章节并更新状态卡。
             cut2 = find_last_round_start(history)
             if cut2 <= cut:
                 return {"compacted": False, "reason": "keep_latest_round"}
@@ -305,34 +538,105 @@ def compact_history(role_data, char_name, persona_text, llm_call, *,
         return {"compacted": False, "reason": "empty_span"}
     span_chars = sum(len(clean_msg_content(m.get("content", ""))) for m in span)
     if span_chars < MIN_SPAN_CHARS and not (force and keep_turns is None):
-        # 自动压缩和溢出恢复仍跳过过短区间；手动全量总结按按钮要求照常执行。
         return {"compacted": False, "reason": "span_too_short"}
 
-    old_checkpoint = (role_data.get("compaction_checkpoint") or "").strip()
+    # 读取已有方案 B 状态；若是旧版单文本存档首次升级，平滑迁移旧有效检查点到早期前情总纲
+    archive = str(role_data.get("compaction_archive") or "").strip()
+    chapters = [
+        str(c).strip() for c in (role_data.get("compaction_chapters") or [])
+        if str(c).strip()
+    ]
+    prev_state = str(role_data.get("compaction_state") or "").strip()
+    legacy_checkpoint = str(role_data.get("compaction_checkpoint") or "").strip()
+    if not archive and not chapters and not prev_state and legacy_checkpoint:
+        if not is_compaction_refusal(legacy_checkpoint):
+            archive = legacy_checkpoint
+            prev_state = legacy_checkpoint
+
     span_text = format_span(span, char_name)
-    messages = build_summary_messages(persona_text, span_text, old_checkpoint)
+    messages = build_summary_messages(archivist_system_prompt, span_text, prev_state)
 
     attempts = max(1, int(summary_retries) + 1)
     last_err = None
+    last_was_refusal = False
+    new_chapter = None
+    new_state = None
+    succeeded_attempt = 0
+
     for attempt in range(1, attempts + 1):
         try:
-            summary_text = (llm_call(messages) or "").strip()
-            if not summary_text:
-                raise ValueError("empty summary")
-            role_data["compaction_checkpoint"] = summary_text
-            role_data["compaction_cut"] = cut2
-            return {
-                "compacted": True,
-                "cut": cut2,
-                "span_messages": len(span),
-                "span_chars": span_chars,
-                "summary_chars": len(summary_text),
-                "attempt": attempt,
-            }
-        except Exception as e:  # noqa: BLE001 —— 任何失败都按 harness 策略：保留原历史
+            raw_text, finish_reason = _call_summary_llm(llm_call, messages, attempt)
+            if is_compaction_refusal(raw_text, finish_reason):
+                last_was_refusal = True
+                raise ValueError("model refused compaction request")
+            parsed_ch, parsed_st = parse_chapter_compaction_output(raw_text)
+            if not parsed_ch or not parsed_st:
+                raise ValueError("compaction output missing required sections")
+            if is_compaction_refusal(parsed_ch) or is_compaction_refusal(parsed_st):
+                last_was_refusal = True
+                raise ValueError("compaction section contains refusal")
+            new_chapter = parsed_ch
+            new_state = parsed_st
+            succeeded_attempt = attempt
+            break
+        except Exception as e:  # noqa: BLE001 —— 任何拒答/格式异常/网络失败均保护原历史不动
             last_err = e
 
-    return {"compacted": False, "reason": "summary_failed", "error": str(last_err)}
+    if not new_chapter or not new_state:
+        return {
+            "compacted": False,
+            "reason": "summary_refused" if last_was_refusal else "summary_failed",
+            "error": str(last_err),
+        }
+
+    # 追加新章节，不重写任何旧章节
+    updated_chapters = list(chapters) + [new_chapter]
+    updated_archive = archive
+    merged_archive = False
+
+    # 章节数超过上限时，将最早 CHAPTER_MERGE_COUNT 章归并进【早期前情总纲】
+    if len(updated_chapters) > MAX_COMPACTION_CHAPTERS:
+        merge_n = min(CHAPTER_MERGE_COUNT, len(updated_chapters) - 1)
+        to_merge = updated_chapters[:merge_n]
+        remaining = updated_chapters[merge_n:]
+        merge_messages = build_archive_merge_messages(
+            archivist_system_prompt, updated_archive, to_merge
+        )
+        for m_attempt in range(1, attempts + 1):
+            try:
+                m_raw, m_finish = _call_summary_llm(llm_call, merge_messages, m_attempt)
+                if is_compaction_refusal(m_raw, m_finish):
+                    raise ValueError("model refused archive merge")
+                merged_body = parse_archive_merge_output(m_raw)
+                if not merged_body or is_compaction_refusal(merged_body):
+                    raise ValueError("invalid archive merge output")
+                updated_archive = merged_body
+                updated_chapters = remaining
+                merged_archive = True
+                break
+            except Exception:
+                # 归并失败时不丢弃任何章节，延后到下次压缩再归并
+                pass
+
+    rendered_checkpoint = render_compaction_checkpoint(
+        updated_archive, updated_chapters, new_state
+    )
+    role_data["compaction_archive"] = updated_archive
+    role_data["compaction_chapters"] = updated_chapters
+    role_data["compaction_state"] = new_state
+    role_data["compaction_checkpoint"] = rendered_checkpoint
+    role_data["compaction_cut"] = cut2
+
+    return {
+        "compacted": True,
+        "cut": cut2,
+        "span_messages": len(span),
+        "span_chars": span_chars,
+        "summary_chars": len(rendered_checkpoint),
+        "chapter_count": len(updated_chapters),
+        "merged_archive": merged_archive,
+        "attempt": succeeded_attempt,
+    }
 
 
 # ☁️ 定义服务器本地保存数据的隐藏 JSON 文件路径
@@ -1728,8 +2032,11 @@ def get_default_data():
                 "character_status": "[赛博贩子-丽莎]\n阴道：紧缩闭合，未有任何分泌物分泌。\n乳头：处于布料保护下，轻微在冷风中打颤变硬。\n大腿内侧：肌肉因警惕而保持高度紧绷状态。",
                 "favorability": 0,
                 "memory_events": ["玩家曾经在黑客遭遇战中救过丽莎一命。", "丽莎脖子后面的生物芯片里藏着公司的最高机密。"],
-                "compaction_checkpoint": "",   # 🧠 DSH 式自动总结：当前剧情记忆检查点
-                "compaction_cut": 0,           # 🧠 已被检查点覆盖的单聊消息条数
+                "compaction_checkpoint": "",   # 🧠 方案 B 渲染后的完整剧情记忆档案
+                "compaction_archive": "",      # 🧠 方案 B：早期前情总纲（满额归并后存入）
+                "compaction_chapters": [],     # 🧠 方案 B：按时间追加的客观章节摘要列表
+                "compaction_state": "",        # 🧠 方案 B：当前动态状态卡（覆盖更新）
+                "compaction_cut": 0,           # 🧠 已被记忆归档覆盖的单聊消息条数
             },
             "魔法学徒-露娜": {
                 "chat_history": [],
@@ -1742,8 +2049,11 @@ def get_default_data():
                 "character_status": "[魔法学徒-露娜]\n阴道：干燥紧闭。\n乳头：平软未勃起。\n大腿内侧：皮肤处于常温状态。",
                 "favorability": 20,
                 "memory_events": ["露娜不小心把导师的胡子用火球术烧掉了。", "玩家是唯一知道露娜私下研究禁忌魔法的人。"],
-                "compaction_checkpoint": "",   # 🧠 DSH 式自动总结：当前剧情记忆检查点
-                "compaction_cut": 0,           # 🧠 已被检查点覆盖的单聊消息条数
+                "compaction_checkpoint": "",   # 🧠 方案 B 渲染后的完整剧情记忆档案
+                "compaction_archive": "",      # 🧠 方案 B：早期前情总纲（满额归并后存入）
+                "compaction_chapters": [],     # 🧠 方案 B：按时间追加的客观章节摘要列表
+                "compaction_state": "",        # 🧠 方案 B：当前动态状态卡（覆盖更新）
+                "compaction_cut": 0,           # 🧠 已被记忆归档覆盖的单聊消息条数
             }
         }
     }
@@ -1802,9 +2112,15 @@ def load_cloud_data():
                         if "word_recent_history" not in role:
                             role["word_recent_history"] = {}
 
-                        # 🧠 DSH 式自动总结字段（旧存档兼容）
+                        # 🧠 DSH 式自动总结字段（方案 B 旧存档兼容）
                         if "compaction_checkpoint" not in role:
                             role["compaction_checkpoint"] = ""
+                        if "compaction_archive" not in role:
+                            role["compaction_archive"] = ""
+                        if "compaction_chapters" not in role or not isinstance(role["compaction_chapters"], list):
+                            role["compaction_chapters"] = []
+                        if "compaction_state" not in role:
+                            role["compaction_state"] = ""
                         if "compaction_cut" not in role:
                             role["compaction_cut"] = 0
 
@@ -1887,8 +2203,11 @@ def clear_current_chat_only():
             role_ref["word_last_shown"] = {}
             role_ref["word_recent_history"] = {}
 
-            # 🧠 清空聊天时一并清除 DSH 式记忆总结块与覆盖索引
+            # 🧠 清空聊天时一并清除方案 B 分层记忆档案与覆盖索引
             role_ref["compaction_checkpoint"] = ""
+            role_ref["compaction_archive"] = ""
+            role_ref["compaction_chapters"] = []
+            role_ref["compaction_state"] = ""
             role_ref["compaction_cut"] = 0
 
     elif curr_sk.startswith("💬 群聊："):
@@ -1938,26 +2257,29 @@ def synthesize_group_chat_history(g_name, members_list):
 
 def compact_role_history(client, role_data, char_name, *, force=False, keep_turns=None,
                          context_window=DEFAULT_CONTEXT_WINDOW):
-    """对单个角色执行一次 DSH 式历史总结压缩；成功则立即存档。返回结果字典。"""
-    persona_text = assemble_persona(
-        char_name, "玩家",
+    """对单个角色执行一次方案 B 历史总结压缩；成功则立即存档，失败/拒答不改动任何旧记忆。"""
+    archivist_system = build_compaction_system_prompt(
+        char_name,
         role_data.get("system_role", "") or "",
         role_data.get("background_story", "") or "",
     )
 
-    def llm_call(messages):
+    def llm_call(messages, attempt=1):
+        # 首次低温保持客观稳定；若偶发拒答或格式偏差，重试时微调温度提升通过率
+        temp = min(0.7, 0.3 + (max(1, int(attempt)) - 1) * 0.2)
         resp = client.chat.completions.create(
             model=model_name,
             messages=messages,
             stream=False,
-            temperature=0.3,
+            temperature=temp,
             max_tokens=DEFAULT_SUMMARY_MAX_TOKENS,
             extra_body={"thinking": {"type": "enabled"}},
         )
-        return (resp.choices[0].message.content or "").strip()
+        choice = resp.choices[0]
+        return (choice.message.content or "").strip(), getattr(choice, "finish_reason", None)
 
     res = compact_history(
-        role_data, char_name, persona_text, llm_call,
+        role_data, char_name, archivist_system, llm_call,
         force=force, keep_turns=keep_turns,
         context_window=context_window,
     )
@@ -1969,7 +2291,7 @@ def compact_role_history(client, role_data, char_name, *, force=False, keep_turn
 def build_single_chat_payload(role_data, target_girl, active_user_text):
     """按 DSH 结构组装单聊请求：
     [静态缓存前缀：固定虚构声明 + 文风教学范本] + persona(角色身份/设定/剧情背景/补充规则) + 文风内化过渡
-    + <compacted-summary> 记忆块 + 内心闪回 + 未压缩全量历史 + 最终叙事协议。
+    + <compacted-summary> 记忆块（方案 B 三层档案） + 内心闪回 + 未压缩全量历史 + 最终叙事协议。
     返回 (payload, 本轮点名词库)。"""
     cached_prefix = build_cached_style_prefix(refined_style_patch)
     persona_text = assemble_persona(
@@ -1982,12 +2304,12 @@ def build_single_chat_payload(role_data, target_girl, active_user_text):
     system_text = cached_prefix + persona_text + style_bridge
     payload = [{"role": "system", "content": system_text}]
 
-    # 1️⃣ 早期剧情记忆检查点（DSH: <compacted-summary> 替代更早的历史）
-    checkpoint = (role_data.get("compaction_checkpoint") or "").strip()
+    # 1️⃣ 早期剧情记忆检查点（方案 B：<compacted-summary> 替代更早的历史）
+    checkpoint = get_rendered_checkpoint(role_data)
     if checkpoint:
         payload.append({"role": "user", "content": wrap_checkpoint(checkpoint)})
         payload.append({"role": "assistant",
-                        "content": "（那些更早的剧情细节早已化作本能，沉淀在记忆深处，此刻随气息一起浮现。）"})
+                        "content": "（过往剧情与当前处境已清楚记在心里，顺着眼前的节奏自然接着往下演。）"})
 
     all_chat = role_data.get("chat_history", [])
     # 单聊 payload 只看非群聊消息
@@ -2042,14 +2364,13 @@ def build_single_chat_payload(role_data, target_girl, active_user_text):
     }
     active_protocol = protocol_map.get(selected_key, multi_reply_protocol)
 
-    # 🎯 六维词库轮转采样 + 近期高频避用词，追加为协议末尾独立调度卡
-    avoid_words = pick_avoid_words(role_data, style_key=selected_key)
+    # 🎯 六维词库轮转采样（仅正向推荐，不注入避用词限制），追加为协议末尾独立调度卡
     current_word_batch = pick_word_batch(
-        role_data, style_key=selected_key, exclude_words=avoid_words
+        role_data, style_key=selected_key
     )
     role_data.setdefault("last_word_batch", {})[selected_key] = current_word_batch
     active_protocol = inject_word_batch_into_protocol(
-        active_protocol, current_word_batch, avoid_words=avoid_words
+        active_protocol, current_word_batch
     )
 
     ultimate_user_content = (
@@ -2075,44 +2396,7 @@ def is_context_overflow_error(err):
     ))
 
 
-SINGLE_CHAT_REFUSAL_MAX_RETRIES = 3
-SINGLE_CHAT_REFUSAL_KEYWORDS = (
-    "抱歉",
-    "对不起",
-    "很抱歉",
-    "我不能",
-    "我无法",
-    "不能提供",
-    "无法提供",
-    "不能帮助",
-    "无法帮助",
-    "不能协助",
-    "无法协助",
-    "不便提供",
-    "安全政策",
-    "安全原因",
-    "违反政策",
-    "不符合安全",
-    "i'm sorry",
-    "i’m sorry",
-    "i can't",
-    "i cannot",
-    "can't assist",
-    "cannot assist",
-    "unable to help",
-)
-
-
-def is_refusal_response(text, finish_reason=None):
-    """检测模型回复是否包含常见的拒答措辞。"""
-    if str(finish_reason or "").lower() in {"content_filter", "refusal"}:
-        return True
-
-    normalized_text = re.sub(r"\s+", "", str(text or "")).lower()
-    return any(
-        re.sub(r"\s+", "", keyword).lower() in normalized_text
-        for keyword in SINGLE_CHAT_REFUSAL_KEYWORDS
-    )
+# （注：SINGLE_CHAT_REFUSAL_MAX_RETRIES 与 is_refusal_response 已统一前置到顶部上下文引擎区）
 
 
 # ==========================================
@@ -2174,7 +2458,7 @@ if not is_group_chat:
     chat_history_view = role_data["chat_history"]
     st.session_state.group_members_list = []
 
-    # 💭 闪回记忆查看器：在侧边栏显示当前角色最新一次的闪回记录，点击显示、再点隐藏
+    # 💭 闪回记忆查看器：在侧边栏显示当前角色最新一次的闪回记录，点击显示、再点隐藏，并支持一键清空
     st.sidebar.write("---")
     st.sidebar.subheader("💭 闪回记忆（最新一次）")
     show_flashback = st.sidebar.checkbox(
@@ -2182,10 +2466,23 @@ if not is_group_chat:
         value=False,
         key=f"show_flashback_{target_girl}",
     )
+    dream_text = role_data.get("dream_result", "")
     if show_flashback:
-        dream_text = role_data.get("dream_result", "")
         if dream_text:
             st.sidebar.markdown(dream_text)
+        else:
+            st.sidebar.caption("暂无闪回记忆。")
+    if dream_text:
+        if st.sidebar.button(
+            "🗑️ 清空闪回记忆（卸除情绪叠加）",
+            key=f"clear_flashback_{target_girl}",
+            use_container_width=True,
+        ):
+            role_data["dream_result"] = ""
+            role_data["dream_since_index"] = 0
+            save_local_data()
+            st.toast("💭 已清空当前角色的闪回记忆，情绪叠加已卸除。")
+            st.rerun()
 else:
     g_name = curr_sk.replace("💬 群聊：", "")
     room_data = st.session_state.all_sessions_db["group_rooms"][g_name]
@@ -2458,7 +2755,10 @@ with st.sidebar.container():
                 "favorability": 0,
                 "memory_events": [],
                 "avatar": avatar_base64,   # ✨ 头像存这里
-                "compaction_checkpoint": "",   # 🧠 DSH 式自动总结
+                "compaction_checkpoint": "",   # 🧠 方案 B 渲染后的完整剧情记忆档案
+                "compaction_archive": "",      # 🧠 方案 B：早期前情总纲
+                "compaction_chapters": [],     # 🧠 方案 B：客观章节摘要列表
+                "compaction_state": "",        # 🧠 方案 B：当前动态状态卡
                 "compaction_cut": 0,
             }
             st.session_state.current_session_key = f"👤 单聊：{clean_name}"
@@ -2598,13 +2898,13 @@ style_learned_outro = (
 # 💎 六维词库轮转调度机制（仅单聊生效）
 # ==========================================
 PROCESSED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "processed")
-WORDS_PER_DIMENSION = 5       # 每维精选 5 词（少而精，避免 90 词稀释注意力）
+WORDS_PER_DIMENSION = 10      # 每维精选 10 词（兼顾选择面与注意力集中）
 SHORT_WORD_MAX_LEN = 3        # ≤3 字归为短词，≥4 字归为特色短语
-SHORT_WORDS_QUOTA = 2         # 每维优先配 2 短词 + 3 特色短语（不足则互补）
+SHORT_WORDS_QUOTA = 4         # 每维优先配 4 短词 + 6 特色短语（不足则互补）
 USED_COOLDOWN_TURNS = 6       # 回复中实际用过的词冷却 6 轮不进推荐池
 SHOWN_COOLDOWN_TURNS = 2      # 推过但未用的词冷却 2 轮防连续刷屏
-AVOID_RECENT_TURNS = 3        # 从最近 3 轮实际用过的词中提取避用热词
-AVOID_WORDS_LIMIT = 10        # 本轮避用热词上限 10 个
+AVOID_RECENT_TURNS = 3        # 保留历史窗口统计（不再向 Prompt 注入避用词）
+AVOID_WORDS_LIMIT = 0         # 已关闭避用词注入（仅保留正向推荐）
 WORD_DIMENSIONS = ["对话描写", "动作描写", "画面描写", "感官描写", "神态描写", "内心描写"]
 _processed_banks_cache = {}
 _WORD_PUNCT_RE = re.compile(r'[\s，。！？、…—～~\-.,!?“”"\'（）()《》【】\[\]：:；;·`]+')
@@ -2708,20 +3008,29 @@ if not is_group_chat:
         single_msgs = [m for m in role_data.get("chat_history", [])
                        if isinstance(m, dict) and not m.get("from_group")]
         cut = max(0, min(int(role_data.get("compaction_cut") or 0), len(single_msgs)))
+        rendered_cp = get_rendered_checkpoint(role_data)
         base_chars = (
             len(assemble_persona(
                 target_girl, "玩家",
                 role_data.get("system_role", "") or "",
                 role_data.get("background_story", "") or ""))
             + len(refined_style_patch)
-            + len(role_data.get("compaction_checkpoint") or "")
+            + len(rendered_cp)
             + sum(len(m.get("content", "")) for m in single_msgs[cut:])
         )
         est_tok = estimate_tokens(base_chars)
         pct = min(100.0, est_tok / max(ctx_window, 1) * 100.0)
         st.sidebar.caption(f"📊 上下文用量估算：约 {pct:.1f}%（{est_tok:,} / {ctx_window:,} tokens）")
-        if role_data.get("compaction_checkpoint"):
-            st.sidebar.caption(f"📦 已有记忆总结块（覆盖前 {cut} 条消息）")
+        if rendered_cp:
+            ch_cnt = len(role_data.get("compaction_chapters") or [])
+            has_arc = bool((role_data.get("compaction_archive") or "").strip())
+            has_st = bool((role_data.get("compaction_state") or "").strip())
+            st.sidebar.caption(
+                f"📦 记忆归档：已覆盖前 {cut} 条消息（前情总纲：{'有' if has_arc else '无'}｜"
+                f"章节：{ch_cnt}/{MAX_COMPACTION_CHAPTERS}｜状态卡：{'有' if has_st else '无'}）"
+            )
+            with st.sidebar.expander("📖 查看当前压缩记忆档案", expanded=False):
+                st.markdown(rendered_cp)
     except Exception:
         pass
 
@@ -2730,21 +3039,24 @@ if st.sidebar.button("📦 立即总结当前历史（/compact）", use_containe
     if is_group_chat:
         st.sidebar.warning("群聊暂不支持手动总结。")
     else:
-        with st.spinner("📦 正在把当前尚未总结的聊天合并进记忆…"):
+        with st.spinner("📦 正在将新增剧情归档为客观章节并更新状态卡…"):
             res_manual = compact_role_history(client, role_data, target_girl,
                                               force=True, context_window=ctx_window)
         if res_manual.get("compacted"):
+            merge_note = "（已自动将早期章节归并进前情总纲）" if res_manual.get("merged_archive") else ""
             st.toast(
-                f"📦 总结完成：本次已将 {res_manual.get('span_messages', 0)} 条更早聊天"
-                f"合并进记忆块（当前共覆盖 {res_manual.get('cut', 0)} 条消息，已保留最新一轮聊天）。"
+                f"📦 归档完成：新增 {res_manual.get('span_messages', 0)} 条聊天已记入第 "
+                f"{res_manual.get('chapter_count', 0)} 章（共覆盖前 {res_manual.get('cut', 0)} 条，保留最新一轮）{merge_note}"
             )
+            st.rerun()
+        elif res_manual.get("reason") == "summary_refused":
+            st.sidebar.error("🛡️ 模型触发拒答，已拦截并保留原有记忆与聊天原文，未做任何覆盖。")
         elif res_manual.get("reason") == "summary_failed":
-            st.sidebar.error(f"总结失败：{res_manual.get('error')}")
+            st.sidebar.error(f"总结失败（已保留原有记忆不动）：{res_manual.get('error')}")
         elif res_manual.get("reason") == "keep_latest_round":
             st.toast("📭 需保留最新一轮聊天，暂无更早的新增对话可总结。")
         else:
             st.toast("📭 历史还不够长，暂时无需总结。")
-        st.rerun()
 
 
 # ========== 词库轮转调度：已用冷却 + 展示防粘连 + 全库扫描 + 避用热词 ==========
@@ -2989,27 +3301,22 @@ DIMENSION_LABELS = {
 
 
 def inject_word_batch_into_protocol(protocol_text, batch, avoid_words=None):
-    """在叙事协议最末尾追加独立的【🎯 本轮用词调度】卡（推荐词 + 避用热词），对所有文风协议统一生效。"""
-    if not batch and not avoid_words:
+    """在叙事协议最末尾追加独立的【🎯 本轮用词调度】卡（仅正向推荐词，不再注入避用限制），对所有文风协议统一生效。"""
+    if not batch:
         return protocol_text
     if not str(protocol_text or "").strip():
         return protocol_text
 
     card_lines = ["", "---", "【🎯 本轮用词调度】"]
-    if batch:
-        card_lines.append(
-            "• 优先选用（本轮新鲜采样，每个维度按当下场景自然融入 1~2 个，可微调语序，不生硬堆砌）："
-        )
-        for dim in WORD_DIMENSIONS:
-            words = batch.get(dim)
-            if not words:
-                continue
-            label = DIMENSION_LABELS.get(dim, dim)
-            card_lines.append(f"  - {label}：{'、'.join(words)}")
-    if avoid_words:
-        card_lines.append(
-            f"• 🚫 本轮避用（前几轮刚用过，本轮请换词表达，禁止直接复用）：{'、'.join(avoid_words)}"
-        )
+    card_lines.append(
+        "• 优先选用（本轮新鲜采样，每个维度按当下场景自然融入 1~2 个，可微调语序，不生硬堆砌）："
+    )
+    for dim in WORD_DIMENSIONS:
+        words = batch.get(dim)
+        if not words:
+            continue
+        label = DIMENSION_LABELS.get(dim, dim)
+        card_lines.append(f"  - {label}：{'、'.join(words)}")
     return protocol_text.rstrip() + "\n" + "\n".join(card_lines) + "\n"
 
 
@@ -3438,9 +3745,19 @@ multi_reply_protocol_999 = (
 # ==========================================
 # 3. 主界面渲染与历史切片折叠机制（🔥 彻底修复：对齐关键字参数与动态按钮渲染）
 # ==========================================
+def _sync_single_chat_cursors_after_delete(role_data, deleted_single_positions, remaining_single_len):
+    """删除单聊消息后同步回退 compaction_cut 与 dream_since_index，防止索引错位漏发未总结原文。"""
+    cut = int(role_data.get("compaction_cut") or 0)
+    dream_idx = int(role_data.get("dream_since_index") or 0)
+    dec_cut = sum(1 for pos in deleted_single_positions if pos < cut)
+    dec_dream = sum(1 for pos in deleted_single_positions if pos < dream_idx)
+    role_data["compaction_cut"] = max(0, min(cut - dec_cut, remaining_single_len))
+    role_data["dream_since_index"] = max(0, min(dream_idx - dec_dream, remaining_single_len))
+
+
 def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback=""):
     """
-    🔒 保持你原有的删除与重算推演控制中枢完全无损，修复参数传递对齐
+    🔒 保持你原有的删除与重算推演控制中枢完全无损，修复参数传递对齐与单聊游标同步
     """
     c1, c2 = st.columns([1, 1])
     with c1:
@@ -3459,14 +3776,35 @@ def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback=""):
                 idx_to_del = [i for i, m in enumerate(hist) if m.get("msg_id") == msg_id]
                 if idx_to_del:
                     target_idx = idx_to_del[0]
+                    indices_to_remove = [target_idx]
                     if hist[target_idx]["role"] == "user" and target_idx + 1 < len(hist):
-                        hist.pop(target_idx + 1)
+                        indices_to_remove.append(target_idx + 1)
                         if role_data.get("summarized_history"):
                             role_data["summarized_history"].pop(-1)
                     elif hist[target_idx]["role"] == "assistant":
                         if role_data.get("summarized_history"):
                             role_data["summarized_history"].pop(-1)
-                    hist.pop(target_idx)
+
+                    # 计算被删除单聊消息在非群聊序列中的位置，供回退压缩/闪回游标
+                    single_pos_map = {}
+                    s_pos = 0
+                    for idx, m in enumerate(hist):
+                        if isinstance(m, dict) and not m.get("from_group"):
+                            single_pos_map[idx] = s_pos
+                            s_pos += 1
+                    deleted_single_positions = [
+                        single_pos_map[idx] for idx in indices_to_remove if idx in single_pos_map
+                    ]
+
+                    for idx in sorted(indices_to_remove, reverse=True):
+                        hist.pop(idx)
+
+                    remaining_single_len = sum(
+                        1 for m in hist if isinstance(m, dict) and not m.get("from_group")
+                    )
+                    _sync_single_chat_cursors_after_delete(
+                        role_data, deleted_single_positions, remaining_single_len
+                    )
             save_local_data()
             st.rerun()
 
@@ -3483,8 +3821,22 @@ def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback=""):
                         st.session_state.group_active_queue = [agent_name_fallback]
                         st.session_state.group_active_agent = agent_name_fallback
                 else:
-                    role_data["chat_history"] = [msg for msg in role_data["chat_history"] if
-                                                 msg.get("msg_id") != msg_id]
+                    hist = role_data["chat_history"]
+                    deleted_single_positions = []
+                    s_pos = 0
+                    for m in hist:
+                        if isinstance(m, dict) and not m.get("from_group"):
+                            if m.get("msg_id") == msg_id:
+                                deleted_single_positions.append(s_pos)
+                            s_pos += 1
+                    role_data["chat_history"] = [msg for msg in hist if msg.get("msg_id") != msg_id]
+                    remaining_single_len = sum(
+                        1 for m in role_data["chat_history"]
+                        if isinstance(m, dict) and not m.get("from_group")
+                    )
+                    _sync_single_chat_cursors_after_delete(
+                        role_data, deleted_single_positions, remaining_single_len
+                    )
                     if role_data.get("summarized_history"):
                         role_data["summarized_history"].pop(-1)
                     st.session_state.regenerate_trigger = True
@@ -3707,29 +4059,37 @@ if input_key in st.session_state:
 # 渲染输入框
 user_input = st.chat_input("在此处输入聊天内容...", key=input_key)
 
-# 🧠 /compact 手动总结拦截（对齐 DSH 的 command-compact 插件）
+# 🧠 /compact 手动总结拦截（方案 B：章节追加 + 动态状态卡）
 if user_input and user_input.strip().lower() in ("/compact", "／compact"):
     st.session_state[input_key] = ""
     if is_group_chat:
         st.toast("📭 群聊暂不支持 /compact，请在单聊中使用。")
+        st.rerun()
     else:
-        with st.spinner("📦 正在把当前尚未总结的聊天合并进记忆…"):
+        with st.spinner("📦 正在将新增剧情归档为客观章节并更新状态卡…"):
             res_cmd = compact_role_history(
                 client, role_data, target_girl, force=True,
                 context_window=int(st.session_state.get("ctx_window_value",
                                                        DEFAULT_CONTEXT_WINDOW)))
         if res_cmd.get("compacted"):
+            merge_note = "（已自动将早期章节归并进前情总纲）" if res_cmd.get("merged_archive") else ""
             st.toast(
-                f"📦 总结完成：本次已将 {res_cmd.get('span_messages', 0)} 条更早聊天"
-                f"合并进记忆块（当前共覆盖 {res_cmd.get('cut', 0)} 条消息，已保留最新一轮聊天）。"
+                f"📦 归档完成：新增 {res_cmd.get('span_messages', 0)} 条聊天已记入第 "
+                f"{res_cmd.get('chapter_count', 0)} 章（共覆盖前 {res_cmd.get('cut', 0)} 条，保留最新一轮）{merge_note}"
             )
+            st.rerun()
+        elif res_cmd.get("reason") == "summary_refused":
+            st.error("🛡️ 模型触发拒答，已拦截并保留原有记忆与聊天原文，未做任何覆盖。")
+            st.stop()
         elif res_cmd.get("reason") == "summary_failed":
-            st.error(f"总结失败：{res_cmd.get('error')}")
+            st.error(f"总结失败（已保留原有记忆不动）：{res_cmd.get('error')}")
+            st.stop()
         elif res_cmd.get("reason") == "keep_latest_round":
             st.toast("📭 需保留最新一轮聊天，暂无更早的新增对话可总结。")
+            st.rerun()
         else:
             st.toast("📭 历史还不够长，暂时无需总结。")
-    st.rerun()
+            st.rerun()
 # ==================================
 
 # ==========================================
@@ -4091,8 +4451,10 @@ else:
                     st.toast(f"📦 已自动总结早期历史（覆盖前 {res_auto.get('cut', 0)} 条消息），角色记忆无损。")
                     cleaned_api_payload, current_word_batch = build_single_chat_payload(
                         role_data, target_girl, active_user_text)
+                elif res_auto.get("reason") == "summary_refused":
+                    st.warning("🛡️ 自动归档时模型触发拒答，已拦截并保留原有记忆，本轮按未压缩历史继续。")
                 elif res_auto.get("reason") == "summary_failed":
-                    st.warning("⚠️ 自动总结失败，本轮按未压缩历史继续（下一轮会再尝试）。")
+                    st.warning("⚠️ 自动总结失败，已保留原有记忆不动，本轮按未压缩历史继续（下一轮会再尝试）。")
                 else:
                     st.caption(f"📊 压力已触发但历史不满足压缩条件（{res_auto.get('reason')}），直接发送。")
 
@@ -4108,6 +4470,7 @@ else:
             loop_payload = list(cleaned_api_payload)
             overflow_retried = False
             refusal_retry_count = 0
+            final_is_refusal = False
 
             try:
                 while True:  # 🧠 外层：上下文溢出兜底（对齐 compaction-basic 的溢出恢复，最多重试一次）
@@ -4157,7 +4520,7 @@ else:
                             else:
                                 break
 
-                        # 单聊模型若直接拒答，不把拒答内容写入历史，自动重新生成。
+                        # 单聊模型若直接拒答，自动重试；连续多次仍拒答时绝不写入历史，避免污染后续上下文。
                         if (not full_story_response.strip()
                                 or is_refusal_response(full_story_response, finish_reason)):
                             if refusal_retry_count < SINGLE_CHAT_REFUSAL_MAX_RETRIES:
@@ -4180,7 +4543,7 @@ else:
                                     )
                                 continue
 
-                            st.warning("⚠️ 连续多次检测到模型拒答，本轮保留最后一次生成结果。")
+                            final_is_refusal = True
 
                         break  # 正常结束外层 while
                     except Exception as e:
@@ -4199,46 +4562,53 @@ else:
                                 loop_payload, current_word_batch = build_single_chat_payload(
                                     role_data, target_girl, active_user_text)
                                 with response_placeholder.container():
-                                    st.markdown("📦 *早期历史已总结完毕，正在重新演绎本轮…*")
+                                    st.markdown("📦 *早期历史已归档完毕，正在重新演绎本轮…*")
                                 continue
                         raise
 
-                full_story_response = full_story_response.strip()
-                if "0️⃣" in full_story_response:
-                    zero_idx = full_story_response.find("0️⃣")
-                    prefix = full_story_response[:zero_idx]
-                    if any(kw in prefix for kw in ["好的", "我知道了", "【", "[", "开始"]):
-                        full_story_response = full_story_response[zero_idx:]
+                if final_is_refusal:
+                    with response_placeholder.container():
+                        st.error(
+                            "🛡️ 连续 3 次检测到模型拒答，本次拒答内容**未写入聊天历史**（已保护上下文不被污染）。"
+                            "请调整表述后重新发送，或删除刚才那条用户消息再试。"
+                        )
                 else:
-                    full_story_response = re.sub(r'^(?:好的|我知道了|现在我是|我明白|遵命|开始推演)[\s]*', '',
-                                                 full_story_response).strip()
-                    full_story_response = re.sub(r'^\[.*?\]', '', full_story_response).strip()
-                    full_story_response = re.sub(r'^【.*?】', '', full_story_response).strip()
+                    full_story_response = full_story_response.strip()
+                    if "0️⃣" in full_story_response:
+                        zero_idx = full_story_response.find("0️⃣")
+                        prefix = full_story_response[:zero_idx]
+                        if any(kw in prefix for kw in ["好的", "我知道了", "【", "[", "开始"]):
+                            full_story_response = full_story_response[zero_idx:]
+                    else:
+                        full_story_response = re.sub(r'^(?:好的|我知道了|现在我是|我明白|遵命|开始推演)[\s]*', '',
+                                                     full_story_response).strip()
+                        full_story_response = re.sub(r'^\[.*?\]', '', full_story_response).strip()
+                        full_story_response = re.sub(r'^【.*?】', '', full_story_response).strip()
 
-                # 🎯 单聊专属：全词库扫描本轮回复的真实用词，更新频次、已用/展示冷却轮次与近期避用热词窗口
-                record_word_usage_after_reply(
-                    role_data,
-                    full_story_response,
-                    shown_batch=current_word_batch,
-                    style_key=st.session_state.get("selected_style_key", "processed_1"),
-                )
+                    # 🎯 单聊专属：全词库扫描本轮回复的真实用词，更新频次、已用/展示冷却轮次与近期避用热词窗口
+                    record_word_usage_after_reply(
+                        role_data,
+                        full_story_response,
+                        shown_batch=current_word_batch,
+                        style_key=st.session_state.get("selected_style_key", "processed_1"),
+                    )
 
-                with response_placeholder.container():
-                    st.markdown(novel_text_formatter(full_story_response), unsafe_allow_html=True)
+                    with response_placeholder.container():
+                        st.markdown(novel_text_formatter(full_story_response), unsafe_allow_html=True)
 
-                single_reply_id = f"reply_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
+                    single_reply_id = f"reply_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
 
-                mock_message_item = {
-                    "role": "assistant",
-                    "content": full_story_response,
-                    "timestamp": time.time(),
-                    "msg_id": single_reply_id
-                }
+                    mock_message_item = {
+                        "role": "assistant",
+                        "content": full_story_response,
+                        "timestamp": time.time(),
+                        "msg_id": single_reply_id
+                    }
 
-                role_data["chat_history"].append(mock_message_item)
-                update_pm_options(role_data, client, role_data["chat_history"])
-                save_local_data()
-                st.rerun()
+                    role_data["chat_history"].append(mock_message_item)
+                    update_pm_options(role_data, client, role_data["chat_history"])
+                    save_local_data()
+                    st.rerun()
             except Exception as e:
                 st.error(f"📡 赛博空间发生 logic 折断：\n\n{str(e)}")
 
