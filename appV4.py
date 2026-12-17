@@ -3755,9 +3755,10 @@ def _sync_single_chat_cursors_after_delete(role_data, deleted_single_positions, 
     role_data["dream_since_index"] = max(0, min(dream_idx - dec_dream, remaining_single_len))
 
 
-def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback=""):
+def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback="", msg_role="assistant"):
     """
-    🔒 保持你原有的删除与重算推演控制中枢完全无损，修复参数传递对齐与单聊游标同步
+    🔒 保持你原有的删除与重算推演控制中枢完全无损，修复参数传递对齐与单聊游标同步；
+    单聊最后一条为用户消息（例如连续拒答未写入回复）时，支持直接点击重试生成且不删除原发言。
     """
     c1, c2 = st.columns([1, 1])
     with c1:
@@ -3805,12 +3806,18 @@ def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback=""):
                     _sync_single_chat_cursors_after_delete(
                         role_data, deleted_single_positions, remaining_single_len
                     )
+                st.session_state.single_chat_refused_role = ""
             save_local_data()
             st.rerun()
 
     with c2:
         if is_last_msg:
-            if st.button("🔄 重发", key=f"regen_btn_{msg_id}", use_container_width=True):
+            if not is_group_chat and msg_role == "user":
+                if st.button("🔄 重试生成", key=f"retry_user_btn_{msg_id}", use_container_width=True):
+                    st.session_state.single_chat_refused_role = ""
+                    st.session_state.regenerate_trigger = True
+                    st.rerun()
+            elif st.button("🔄 重发", key=f"regen_btn_{msg_id}", use_container_width=True):
                 if is_group_chat:
                     for agent in st.session_state.group_members_list:
                         agent_history = st.session_state.all_sessions_db["roles"][agent]["chat_history"]
@@ -3839,6 +3846,7 @@ def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback=""):
                     )
                     if role_data.get("summarized_history"):
                         role_data["summarized_history"].pop(-1)
+                    st.session_state.single_chat_refused_role = ""
                     st.session_state.regenerate_trigger = True
                 save_local_data()
                 st.rerun()
@@ -3930,7 +3938,9 @@ if history_len > DISPLAY_LIMIT:
         if "msg_id" not in message:
             message["msg_id"] = f"backfill_{actual_idx}_{hash(message['content'])}"
 
-        is_last = (actual_idx == history_len - 1) and (message["role"] == "assistant")
+        is_last = (actual_idx == history_len - 1) and (
+            message["role"] == "assistant" or (not is_group_chat and message["role"] == "user")
+        )
         # --- ✨ 动态头像计算 ---
         if message["role"] == "user":
             avatar = "😎"
@@ -3955,14 +3965,16 @@ if history_len > DISPLAY_LIMIT:
                 st.markdown(prefix + novel_text_formatter(message["content"]), unsafe_allow_html=True)
 
         fallback_name = message.get("agent_name", "")
-        render_message_controls_by_id(message["msg_id"], is_last, fallback_name)
+        render_message_controls_by_id(message["msg_id"], is_last, fallback_name, msg_role=message["role"])
 else:
     # 智能处理未超限时的正常渲染
     for i, message in enumerate(chat_history_view):
         if "msg_id" not in message:
             message["msg_id"] = f"backfill_{i}_{hash(message['content'])}"
 
-        is_last = (i == history_len - 1) and (message["role"] == "assistant")
+        is_last = (i == history_len - 1) and (
+            message["role"] == "assistant" or (not is_group_chat and message["role"] == "user")
+        )
         # --- ✨ 动态头像计算 ---
         if message["role"] == "user":
             avatar = "😎"
@@ -3986,7 +3998,18 @@ else:
                 st.markdown(prefix + novel_text_formatter(message["content"]), unsafe_allow_html=True)
 
         fallback_name = message.get("agent_name", "")
-        render_message_controls_by_id(message["msg_id"], is_last, fallback_name)
+        render_message_controls_by_id(message["msg_id"], is_last, fallback_name, msg_role=message["role"])
+
+# 🛡️ 单聊连续拒答后的持久提示与一键重试按钮（无需重新输入）
+if not is_group_chat and st.session_state.get("single_chat_refused_role") == target_girl:
+    st.error(
+        "🛡️ 连续 3 次检测到模型拒答，本次拒答内容**未写入聊天历史**（已保护上下文不被污染）。"
+        "你可以直接点击下方按钮重新生成，或删除上一条消息调整表述。"
+    )
+    if st.button("🔄 直接重试生成（无需重新输入）", key=f"retry_refused_{target_girl}", type="primary", use_container_width=True):
+        st.session_state.single_chat_refused_role = ""
+        st.session_state.regenerate_trigger = True
+        st.rerun()
 
 # 群聊回合结束后显示共同行动选项
 # 群聊回合选项展示（不自动删除，直到新消息发送）
@@ -4401,6 +4424,7 @@ else:
             st.stop()
 
         active_user_text = ""
+        st.session_state.single_chat_refused_role = ""
         # ---- 处理三种触发来源 ----
         if user_input:
             with st.chat_message("user", avatar="😎"):
@@ -4422,9 +4446,13 @@ else:
             save_local_data()
         elif st.session_state.get("regenerate_trigger"):
             st.session_state.regenerate_trigger = False
-            # 如果是重发触发，取最后一条用户消息作为文本
-            if role_data["chat_history"] and role_data["chat_history"][-1]["role"] == "user":
-                active_user_text = role_data["chat_history"][-1]["content"]
+            # 如果是重发/拒答重试触发，取最后一条单聊用户消息作为文本
+            single_msgs_now = [
+                m for m in role_data["chat_history"]
+                if isinstance(m, dict) and not m.get("from_group")
+            ]
+            if single_msgs_now and single_msgs_now[-1]["role"] == "user":
+                active_user_text = single_msgs_now[-1]["content"]
             else:
                 active_user_text = "（玩家发起了剧情重算/推演，请基于前置物理背景继续展现你的即时行动与反应）"
 
@@ -4567,11 +4595,8 @@ else:
                         raise
 
                 if final_is_refusal:
-                    with response_placeholder.container():
-                        st.error(
-                            "🛡️ 连续 3 次检测到模型拒答，本次拒答内容**未写入聊天历史**（已保护上下文不被污染）。"
-                            "请调整表述后重新发送，或删除刚才那条用户消息再试。"
-                        )
+                    st.session_state.single_chat_refused_role = target_girl
+                    st.rerun()
                 else:
                     full_story_response = full_story_response.strip()
                     if "0️⃣" in full_story_response:
