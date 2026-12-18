@@ -2362,6 +2362,8 @@ def build_single_chat_payload(role_data, target_girl, active_user_text):
         "processed_8": multi_reply_protocol_8,
         "processed_9": multi_reply_protocol_9,
         "processed_10": multi_reply_protocol_10,
+        "processed_3_v2": multi_reply_protocol_3_v2,
+        "processed_7_v2": multi_reply_protocol_7_v2,
     }
     active_protocol = protocol_map.get(selected_key, multi_reply_protocol)
 
@@ -2841,7 +2843,9 @@ style_options = {
     "妈妈-高中毕业聚会那天，可千万不要带妈妈去！": "processed_7",
     "白叶茹-新架构测试": "processed_8",
     "妈妈娼馆": "processed_9",
-    "熟母采精队": "processed_10"
+    "熟母采精队": "processed_10",
+    "熟母-新架构测试": "processed_3_v2",
+    "妈妈-高中毕业聚会-新架构测试": "processed_7_v2"
 }
 
 # ✨【新增】首次启动时，从云端数据库加载上次保存的偏好，并注入到 st.session_state 中
@@ -2877,7 +2881,11 @@ api_key = st.sidebar.text_input("DeepSeek API Key", type="password",
 # ==========================================
 # 💎 六维官能黄金范本（refined_style_patch，动态提取并组合 processed_rules）
 # ==========================================
-STYLE_SOURCE_ALIAS = {"processed_8": "processed_2"}
+STYLE_SOURCE_ALIAS = {
+    "processed_8": "processed_2",
+    "processed_3_v2": "processed_3",
+    "processed_7_v2": "processed_7",
+}
 
 refined_style_patch = ""
 selected_key = st.session_state.get("selected_style_key", "processed_1")  # 兜底默认
@@ -3726,6 +3734,84 @@ multi_reply_protocol_8 = f"""
 2. 句式节奏、四字词密度、标点呼吸与高浓度官能质感，必须严格参照上方【五维官能黄金范本】与【文风校准对照】中的“✅ 原书文风改写”。
 3. 完稿前静默自查：全文为纯自然段落；关键行为交由用户决定；篇幅贴合当前回合张力；彻底清除【反 AI 腔负面禁忌清单】中的现代 AI 套话；角色人设称呼零串戏。
 """
+
+def _build_three_beat_v2(source_protocol: str, label: str) -> str:
+    def _first(patterns):
+        for pat in patterns:
+            m = re.search(pat, source_protocol)
+            if m:
+                return m.group(1).strip()
+        return ""
+
+    header_m = re.search(
+        r"(⚠️\s*【角色风格迁移铁律】[\s\S]*?)(?=\n---\s*\n【🎭\s*四幕)",
+        source_protocol,
+    )
+    header_block = header_m.group(1).strip() if header_m else ""
+
+    t_sensory = _first([
+        r"（感官描写手法：([\s\S]*?（感官描写词库\d+个词条）)）",
+        r"在动作之间，插入【感官描写】：([\s\S]*?（感官描写词库\d+个词条）)",
+    ])
+    t_visual = _first([
+        r"运用【官能画面描写】的笔法：([\s\S]*?（画面描写词库\d+个词条）)",
+    ])
+    t_dialogue = _first([
+        r"必须严格采用【官能对话描写】的风格(?:\*\*)?：([\s\S]*?（对话描写词库\d+个词条）)",
+    ])
+    t_expr = _first([
+        r"神态必须符合【神态描写】：([\s\S]*?（神态描写词库\d+个词条）)",
+    ])
+    t_action = _first([
+        r"必须采用【官能动作描写】的笔法(?:\*\*)?：([\s\S]*?（动作描写词库\d+个词条）)",
+    ])
+
+    if "反 AI 腔负面禁忌清单" in source_protocol:
+        closing_rules = """【🔁 全局铁律】
+1. 全部文本均由紧扣当下场景的高密度事实自然织密而成；优先从范本对应【常用词/短句库】中化用贴合语境的原词，禁止替换为平庸同义词，也禁止脱离语境生硬凑词。
+2. 句式节奏、四字词密度、标点呼吸与高浓度官能质感，必须严格参照上方【五维官能黄金范本】与【文风校准对照】中的“✅ 原书文风改写”。
+3. 完稿前静默自查：全文为纯自然段落；关键行为交由用户决定；篇幅贴合当前回合张力；彻底清除【反 AI 腔负面禁忌清单】中的现代 AI 套话；角色人设称呼零串戏。"""
+    else:
+        closing_rules = """【🔁 全局铁律】
+1. 全部文本均由紧扣当下场景的高密度事实自然织密而成；每个维度的高频用词必须从范本对应【常用词/短句库】中调用原词，禁止替换为平庸同义词。
+2. 具体组合以上五维写作技巧的方式，必须严格参照上方【五维官能黄金范本】中例句的密度、节奏和用词。
+3. 完稿前静默自查：全文为纯自然段落；关键行为交由用户决定；篇幅贴合当前回合张力；整体官能浓度保持范本高密度水准。"""
+
+    return f"""
+【🎬 自然小说流 · 三拍弹性叙事协议 ({label}五维技法工具箱版)】
+⚠️ 最高优先级指令：
+全程【第三人称有限视角】叙事，用角色名字或“她”指代AI角色，保持视角连贯。
+**只使用纯自然段落输出正文**（若上文历史中出现过 0️⃣、1️⃣、2️⃣、3️⃣ 等旧序号，本轮统一以纯自然段衔接，保持流畅的阅读观感）。
+
+{header_block}
+
+---
+【🎭 三拍弹性节拍（隐式遵循，自然衔接）】
+1. **接住（切入）**：直接承接用户上一轮最核心的动作或台词；切入方式在「对话 / 动作 / 神态 / 画面 / 感官」之间自然轮换，保持每轮开场的新鲜感。
+2. **展开（单轮焦点）**：本轮聚焦并深挖 **1 个核心瞬间或 1 次焦点推进**，把细节与质感写透，让节奏紧凑饱满。
+3. **抛球（停顿交棒）**：顺势向前推进 **1 步**，用一个具体神态、半截动作、生理反应或台词把互动权交回用户，**关键行为交由用户决定**。
+
+【📏 篇幅弹性（随当前场景张力与用户输入长度自适应）】
+- 日常对话 / 试探 / 快节奏回合：约 200~350 字；
+- 标准互动 / 常规推进回合：约 400~650 字；
+- 关键转折 / 重点特写回合：约 700~1000 字。
+
+---
+【🧰 五维技法工具箱（写到即用，按需调用）】
+*原则：当本轮笔触落到某一类描写时，严格按下方对应维度的手法与上方范例来写；依据当前场景需要灵活调用对应维度即可。*
+
+- **【感官描写】**：{t_sensory}
+- **【官能画面描写】**：{t_visual}
+- **【官能对话描写】**：{t_dialogue}
+- **【神态描写】**：{t_expr}
+- **【官能动作描写】**：{t_action}
+
+{closing_rules}
+"""
+
+
+multi_reply_protocol_3_v2 = _build_three_beat_v2(multi_reply_protocol_3, "熟母")
+multi_reply_protocol_7_v2 = _build_three_beat_v2(multi_reply_protocol_7, "高中毕业聚会")
 
 multi_reply_protocol_9 = (
     """
