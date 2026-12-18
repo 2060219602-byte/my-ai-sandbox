@@ -2364,6 +2364,7 @@ def build_single_chat_payload(role_data, target_girl, active_user_text):
         "processed_10": multi_reply_protocol_10,
         "processed_3_v2": multi_reply_protocol_3_v2,
         "processed_7_v2": multi_reply_protocol_7_v2,
+        "processed_9_v2": multi_reply_protocol_9_v2,
     }
     active_protocol = protocol_map.get(selected_key, multi_reply_protocol)
 
@@ -2845,7 +2846,8 @@ style_options = {
     "妈妈娼馆": "processed_9",
     "熟母采精队": "processed_10",
     "熟母-新架构测试": "processed_3_v2",
-    "妈妈-高中毕业聚会-新架构测试": "processed_7_v2"
+    "妈妈-高中毕业聚会-新架构测试": "processed_7_v2",
+    "妈妈娼馆-新架构测试": "processed_9_v2"
 }
 
 # ✨【新增】首次启动时，从云端数据库加载上次保存的偏好，并注入到 st.session_state 中
@@ -2885,6 +2887,7 @@ STYLE_SOURCE_ALIAS = {
     "processed_8": "processed_2",
     "processed_3_v2": "processed_3",
     "processed_7_v2": "processed_7",
+    "processed_9_v2": "processed_9",
 }
 
 refined_style_patch = ""
@@ -3816,6 +3819,8 @@ multi_reply_protocol_9 = (
 4. 完稿前静默自查：0️⃣-3️⃣四幕齐全、硬性指标全部达标；彻底清除【反 AI 腔负面禁忌清单】中的现代 AI 套话；角色人设称呼零串戏；整体官能浓度必须保持范本高密度水准。
     """
 )
+
+multi_reply_protocol_9_v2 = _build_four_act_v2(multi_reply_protocol_9, "风格9")
 
 multi_reply_protocol_10 = (
     """
