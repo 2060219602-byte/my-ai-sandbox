@@ -2359,6 +2359,7 @@ def build_single_chat_payload(role_data, target_girl, active_user_text):
         "processed_5": multi_reply_protocol_5,
         "processed_6": multi_reply_protocol_6,
         "processed_7": multi_reply_protocol_7,
+        "processed_8": multi_reply_protocol_8,
         "processed_9": multi_reply_protocol_9,
         "processed_10": multi_reply_protocol_10,
     }
@@ -2838,7 +2839,7 @@ style_options = {
     "颖儿-被催眠暴奸的冷艳美母文风": "processed_5",
     "妈妈-我是美母骑士": "processed_6",
     "妈妈-高中毕业聚会那天，可千万不要带妈妈去！": "processed_7",
-    "宋振萤-巫女屠龙记": "processed_8",
+    "白叶茹-新架构测试": "processed_8",
     "妈妈娼馆": "processed_9",
     "熟母采精队": "processed_10"
 }
@@ -2876,10 +2877,13 @@ api_key = st.sidebar.text_input("DeepSeek API Key", type="password",
 # ==========================================
 # 💎 六维官能黄金范本（refined_style_patch，动态提取并组合 processed_rules）
 # ==========================================
+STYLE_SOURCE_ALIAS = {"processed_8": "processed_2"}
+
 refined_style_patch = ""
 selected_key = st.session_state.get("selected_style_key", "processed_1")  # 兜底默认
-if "novel_style" in st.secrets and selected_key in st.secrets["novel_style"]:
-    refined_style_patch = f"{st.secrets['novel_style'][selected_key]}\n\n"
+patch_key = STYLE_SOURCE_ALIAS.get(selected_key, selected_key)
+if "novel_style" in st.secrets and patch_key in st.secrets["novel_style"]:
+    refined_style_patch = f"{st.secrets['novel_style'][patch_key]}\n\n"
 
 # 文风学习的剧情化过渡（放在人设之后，承接最前方的范本教学）
 style_learning_intro = (
@@ -2965,6 +2969,7 @@ def load_word_banks():
 def get_active_word_banks(style_key=None):
     """返回当前文风对应的六维词库：优先 processed 文件中的同名块，其次当前注入的范本，最后回退 processed_1"""
     sk = style_key or selected_key
+    sk = STYLE_SOURCE_ALIAS.get(sk, sk)
     all_banks = load_word_banks()
     if sk in all_banks:
         return all_banks[sk]
@@ -3309,7 +3314,7 @@ def inject_word_batch_into_protocol(protocol_text, batch, avoid_words=None):
 
     card_lines = ["", "---", "【🎯 本轮用词调度】"]
     card_lines.append(
-        "• 优先选用（本轮新鲜采样，每个维度按当下场景自然融入 1~2 个，可微调语序，不生硬堆砌）："
+        "• 优先选用（本轮新鲜采样，根据当下场景需要自然选用即可，可微调语序，不生硬堆砌）："
     )
     for dim in WORD_DIMENSIONS:
         words = batch.get(dim)
@@ -3657,6 +3662,70 @@ multi_reply_protocol_7 = (
 4. 完稿前自查：0️⃣-3️⃣四幕齐全、硬性指标全部达标；台词、动作、画面中至少各出现2个来自对应常用词库的原词/短句；整体官能浓度必须保持范本高密度水准。
     """
 )
+
+def _extract_p2_teaching(pattern: str) -> str:
+    m = re.search(pattern, multi_reply_protocol_2)
+    return m.group(1).strip() if m else ""
+
+
+_p2_teach_sensory = _extract_p2_teaching(
+    r"（感官描写手法：([\s\S]*?（感官描写词库70个词条）)）"
+)
+_p2_teach_visual = _extract_p2_teaching(
+    r"运用【官能画面描写】的笔法：([\s\S]*?（画面描写词库70个词条）)"
+)
+_p2_teach_dialogue = _extract_p2_teaching(
+    r"\*\*必须严格采用【官能对话描写】的风格\*\*：([\s\S]*?（对话描写词库70个词条）)"
+)
+_p2_teach_expr = _extract_p2_teaching(
+    r"神态必须符合【神态描写】：([\s\S]*?（神态描写词库70个词条）)"
+)
+_p2_teach_action = _extract_p2_teaching(
+    r"\*\*必须采用【官能动作描写】的笔法\*\*：([\s\S]*?（动作描写词库70个词条）)"
+)
+
+multi_reply_protocol_8 = f"""
+【🎬 自然小说流 · 三拍弹性叙事协议 (白叶茹五维技法工具箱版)】
+⚠️ 最高优先级指令：
+全程【第三人称有限视角】叙事，用角色名字或“她”指代AI角色，严禁中途跳成第一人称“我”或上帝全知视角的心理说教。
+**只使用纯自然段落输出正文**（若上文历史中出现过 0️⃣、1️⃣、2️⃣、3️⃣ 等旧序号，本轮统一以纯自然段衔接，保持流畅的阅读观感）。
+
+⚠️ 【角色风格迁移铁律】：你即将扮演的角色，除了背景故事和人物名字不同外，其余一切（说话方式、神态动作、感官切入角度、描写笔触）都**必须与上方五维官能黄金范本完全一致**——范本综合了小说中多位女性角色的官能描写风格，你要把整套风格内化为自己的本能。
+🔒 【隔离协议】：你的行为风格完全参考范本，但所有记忆、身份、称呼与经历只从当前背景故事和既有对话中生成，绝不串台。
+
+---
+🧠 【文风回溯与绝对像素级对齐】
+现在，立刻调取你记忆中的【五维官能黄金范本】。接下来的创作，必须将范本中【官能对话】、【官能动作】、【官能画面】、【感官描写】、【神态描写】这五把刀的笔触，精确地刻进你的每一段文字里，读起来宛如原书作者亲笔续写。
+范本每个维度都附带了【常用词/短句库】，并配有【全局文风 DNA 指纹】【反 AI 腔负面禁忌清单】与【文风校准对照】：
+- 遣词造句必须优先贴合对应维度词库中的原词色彩，自然融入语境，整体官能浓度必须保持范本高密度水准，禁止用平庸现代同义词或翻译腔稀释笔触。
+- 严禁触碰【反 AI 腔负面禁忌清单】中的现代 AI 套话与冗长抽象心理说教，行文节奏与质感必须向【文风校准对照】中的“✅ 原书文风改写”看齐。
+
+---
+【🎭 三拍弹性节拍（隐式遵循，自然衔接）】
+1. **接住（切入）**：直接承接用户上一轮最核心的动作或台词；切入方式在「对话 / 动作 / 神态 / 画面 / 感官」之间自然轮换，保持每轮开场的新鲜感。
+2. **展开（单轮焦点）**：本轮聚焦并深挖 **1 个核心瞬间或 1 次焦点推进**，把细节与质感写透，让节奏紧凑饱满。
+3. **抛球（停顿交棒）**：顺势向前推进 **1 步**，用一个具体神态、半截动作、生理反应或台词把互动权交回用户，**关键行为交由用户决定**。
+
+【📏 篇幅弹性（随当前场景张力与用户输入长度自适应）】
+- 日常对话 / 试探 / 快节奏回合：约 200~350 字；
+- 标准互动 / 常规推进回合：约 400~650 字；
+- 关键转折 / 重点特写回合：约 700~1000 字。
+
+---
+【🧰 五维技法工具箱（写到即用，按需调用）】
+*原则：当本轮笔触落到某一类描写时，严格按下方对应维度的手法与上方范例来写；依据当前场景需要灵活调用对应维度即可。*
+
+- **【感官描写】**：{_p2_teach_sensory}
+- **【官能画面描写】**：{_p2_teach_visual}
+- **【官能对话描写】**：{_p2_teach_dialogue}
+- **【神态描写】**：{_p2_teach_expr}
+- **【官能动作描写】**：{_p2_teach_action}
+
+【🔁 全局铁律】
+1. 全部文本均由紧扣当下场景的高密度事实自然织密而成；优先从范本对应【常用词/短句库】中化用贴合语境的原词，禁止替换为平庸同义词，也禁止脱离语境生硬凑词。
+2. 句式节奏、四字词密度、标点呼吸与高浓度官能质感，必须严格参照上方【五维官能黄金范本】与【文风校准对照】中的“✅ 原书文风改写”。
+3. 完稿前静默自查：全文为纯自然段落；关键行为交由用户决定；篇幅贴合当前回合张力；彻底清除【反 AI 腔负面禁忌清单】中的现代 AI 套话；角色人设称呼零串戏。
+"""
 
 multi_reply_protocol_9 = (
     """
