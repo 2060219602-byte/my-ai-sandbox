@@ -1202,6 +1202,7 @@ def novel_text_formatter(raw_text: str) -> str:
     in_quote = False
     paren_depth = 0
     zh_paren_depth = 0
+    in_thought = False
 
     target_markers = ["0️⃣", "1️⃣", "2️⃣", "3️⃣"]
 
@@ -1224,12 +1225,23 @@ def novel_text_formatter(raw_text: str) -> str:
 
             if matched_marker == "0️⃣":
                 segments.append(matched_marker)
+                in_thought = True
+            else:
+                if in_thought and segments and segments[-1] == "0️⃣":
+                    segments.pop()
+                in_thought = False
             # 1️⃣ 2️⃣ 3️⃣ 不加入显示
 
             i += len(matched_marker)
             continue
 
         char = clean_stream[i]
+
+        # 0️⃣ 幕整段保留在同一个梦境盒内，直到遇到 1️⃣/2️⃣/3️⃣ 才结束，避免句号/括号/长引号切段导致后半句掉出盒外
+        if in_thought:
+            current_segment.append(char)
+            i += 1
+            continue
 
         # ---------- 双引号短语音块处理 ----------
         if char == "“":
