@@ -2925,14 +2925,16 @@ style_learned_outro = (
 # 💎 六维词库轮转调度机制（仅单聊生效）
 # ==========================================
 PROCESSED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "processed")
-WORDS_PER_DIMENSION = 10      # 每维精选 10 词（兼顾选择面与注意力集中）
+WORDS_PER_DIMENSION = 15      # 每维精选 15 词（增大单轮选择面，由模型按情境自行挑选）
 SHORT_WORD_MAX_LEN = 3        # ≤3 字归为短词，≥4 字归为特色短语
-SHORT_WORDS_QUOTA = 4         # 每维优先配 4 短词 + 6 特色短语（不足则互补）
+SHORT_WORDS_QUOTA = 6         # 每维优先配 6 短词 + 9 特色短语（不足则互补）
 USED_COOLDOWN_TURNS = 6       # 回复中实际用过的词冷却 6 轮不进推荐池
 SHOWN_COOLDOWN_TURNS = 2      # 推过但未用的词冷却 2 轮防连续刷屏
 AVOID_RECENT_TURNS = 3        # 保留历史窗口统计（不再向 Prompt 注入避用词）
 AVOID_WORDS_LIMIT = 0         # 已关闭避用词注入（仅保留正向推荐）
 WORD_DIMENSIONS = ["对话描写", "动作描写", "画面描写", "感官描写", "神态描写", "内心描写"]
+# 仅向单聊末尾热词卡注入【画面/感官/神态】，暂停注入对话/动作热词以减少对互动走向的干扰
+PROMPT_WORD_DIMENSIONS = ["画面描写", "感官描写", "神态描写"]
 _processed_banks_cache = {}
 _WORD_PUNCT_RE = re.compile(r'[\s，。！？、…—～~\-.,!?“”"\'（）()《》【】\[\]：:；;·`]+')
 
@@ -3227,7 +3229,7 @@ def pick_word_batch(role_data, n=WORDS_PER_DIMENSION, style_key=None, exclude_wo
     avoid_set = set(exclude_words or [])
 
     batch = {}
-    for dim in WORD_DIMENSIONS:
+    for dim in PROMPT_WORD_DIMENSIONS:
         raw_words = banks.get(dim) or []
         if not raw_words:
             continue
@@ -3329,22 +3331,27 @@ DIMENSION_LABELS = {
 
 
 def inject_word_batch_into_protocol(protocol_text, batch, avoid_words=None):
-    """在叙事协议最末尾追加独立的【🎯 本轮用词调度】卡（仅正向推荐词，不再注入避用限制），对所有文风协议统一生效。"""
+    """在叙事协议最末尾追加独立的【🎯 本轮用词调度】卡（仅注入画面/感官/神态热词，明确要求使用），对所有文风协议统一生效。"""
     if not batch:
         return protocol_text
     if not str(protocol_text or "").strip():
         return protocol_text
 
-    card_lines = ["", "---", "【🎯 本轮用词调度】"]
-    card_lines.append(
-        "• 优先选用（本轮新鲜采样，根据当下场景需要自然选用即可，可微调语序，不生硬堆砌）："
-    )
-    for dim in WORD_DIMENSIONS:
+    dim_lines = []
+    for dim in PROMPT_WORD_DIMENSIONS:
         words = batch.get(dim)
         if not words:
             continue
         label = DIMENSION_LABELS.get(dim, dim)
-        card_lines.append(f"  - {label}：{'、'.join(words)}")
+        dim_lines.append(f"  - {label}：{'、'.join(words)}")
+    if not dim_lines:
+        return protocol_text
+
+    card_lines = ["", "---", "【🎯 本轮用词调度】"]
+    card_lines.append(
+        "• 必须选用（本轮新鲜采样，请从下方【画面 / 感官 / 神态】三组词条中每组挑选贴合当下的多个词条明确融入本轮描写，保持高浓度官能质感；可微调语序，不生硬堆砌）："
+    )
+    card_lines.extend(dim_lines)
     return protocol_text.rstrip() + "\n" + "\n".join(card_lines) + "\n"
 
 
