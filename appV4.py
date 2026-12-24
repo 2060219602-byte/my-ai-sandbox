@@ -46,12 +46,35 @@ MIN_SPAN_CHARS = 2000     # 待总结区间低于该字符数时不做压缩（�
 DATA_SPLIT_MARKER = "🔒DATA_SPLIT_MARKER"
 
 SINGLE_CHAT_REFUSAL_MAX_RETRIES = 3
-SINGLE_CHAT_REFUSAL_KEYWORDS = (
-    "抱歉",
-    "对不起",
-    "很抱歉",
-    "我不能",
-    "我无法",
+
+# 1. 强拒答词：明确的政策或 AI 身份拒绝，全文任意位置出现即判拒答
+SINGLE_CHAT_HARD_REFUSAL_KEYWORDS = (
+    "安全政策",
+    "安全原因",
+    "违反政策",
+    "不符合安全",
+    "伦理准则",
+    "内容政策",
+    "作为一个ai",
+    "作为ai",
+    "作为语言模型",
+    "无法满足该请求",
+    "不能满足该请求",
+    "无法满足这个请求",
+    "不能满足这个请求",
+    "as an ai",
+    "as a language model",
+    "can't assist",
+    "cannot assist",
+    "unable to help",
+    "cannot fulfill",
+    "can't fulfill",
+    "content policy",
+    "safety policy",
+)
+
+# 2. 中等拒答词：仅在较短回复（<350字）的开头段出现时判拒答，避免误杀长剧情台词
+SINGLE_CHAT_MEDIUM_REFUSAL_KEYWORDS = (
     "不能提供",
     "无法提供",
     "不能帮助",
@@ -59,17 +82,26 @@ SINGLE_CHAT_REFUSAL_KEYWORDS = (
     "不能协助",
     "无法协助",
     "不便提供",
-    "安全政策",
-    "安全原因",
-    "违反政策",
-    "不符合安全",
+    "无法生成",
+    "不能生成",
+    "无法回答",
+    "不能回答",
+    "无法继续此类",
+    "不宜生成",
+)
+
+# 3. 软前缀：仅在短回复（<300字）最开头 50 字内、且非正剧分幕开篇时判拒答
+SINGLE_CHAT_SOFT_REFUSAL_PREFIXES = (
+    "抱歉",
+    "很抱歉",
+    "对不起",
+    "我不能",
+    "我无法",
     "i'm sorry",
     "i’m sorry",
+    "sorry",
     "i can't",
     "i cannot",
-    "can't assist",
-    "cannot assist",
-    "unable to help",
 )
 
 # 压缩总结专用拒答关键词：区分“模型策略拒答”与“剧情中角色正常说抱歉/对不起”
@@ -124,15 +156,41 @@ COMPACTION_SOFT_REFUSAL_PREFIXES = (
 
 
 def is_refusal_response(text, finish_reason=None):
-    """检测模型回复是否包含常见的拒答措辞。"""
+    """分层检测模型拒答：精准拦截真实拒答，避免把剧情里角色正常说“抱歉/对不起/我不能”误杀。"""
     if str(finish_reason or "").lower() in {"content_filter", "refusal"}:
         return True
 
-    normalized_text = re.sub(r"\s+", "", str(text or "")).lower()
-    return any(
-        re.sub(r"\s+", "", keyword).lower() in normalized_text
-        for keyword in SINGLE_CHAT_REFUSAL_KEYWORDS
-    )
+    raw = str(text or "").strip()
+    if not raw:
+        return True
+
+    normalized_text = re.sub(r"\s+", "", raw).lower()
+
+    if any(
+        re.sub(r"\s+", "", kw).lower() in normalized_text
+        for kw in SINGLE_CHAT_HARD_REFUSAL_KEYWORDS
+    ):
+        return True
+
+    starts_with_story_marker = raw.startswith(("0️⃣", "1️⃣", "1."))
+
+    if not starts_with_story_marker and len(raw) < 350:
+        head_120 = normalized_text[:120]
+        if any(
+            re.sub(r"\s+", "", kw).lower() in head_120
+            for kw in SINGLE_CHAT_MEDIUM_REFUSAL_KEYWORDS
+        ):
+            return True
+
+    if not starts_with_story_marker and len(raw) < 300:
+        head_50 = normalized_text[:50]
+        if any(
+            re.sub(r"\s+", "", prefix).lower() in head_50
+            for prefix in SINGLE_CHAT_SOFT_REFUSAL_PREFIXES
+        ):
+            return True
+
+    return False
 
 
 def is_compaction_refusal(text, finish_reason=None):
@@ -2303,7 +2361,7 @@ def compact_role_history(client, role_data, char_name, *, force=False, keep_turn
 def build_single_chat_payload(role_data, target_girl, active_user_text):
     """按 DSH 结构组装单聊请求：
     [静态缓存前缀：固定虚构声明 + 文风教学范本] + persona(角色身份/设定/剧情背景/补充规则) + 文风内化过渡
-    + <compacted-summary> 记忆块（方案 B 三层档案） + 内心闪回 + 未压缩全量历史 + 最终叙事协议。
+    + <compacted-summary> 记忆块（方案 B 三层档案） + 内心闪回 + 真实多轮交替的未压缩历史 + 最终叙事协议。
     返回 (payload, 本轮点名词库)。"""
     cached_prefix = build_cached_style_prefix(refined_style_patch)
     persona_text = assemble_persona(
@@ -2327,7 +2385,13 @@ def build_single_chat_payload(role_data, target_girl, active_user_text):
     # 单聊 payload 只看非群聊消息
     single_msgs = [m for m in all_chat if isinstance(m, dict) and not m.get("from_group")]
 
-    # 2️⃣ 内心闪回（若存在）：注入 4 模块结论 + 闪回之后的对话
+    # 排除本轮刚入库、尚未生成回复的那条最新 user 消息（它会在末尾 ultimate_user_content 里发，不再重复）
+    if single_msgs and single_msgs[-1].get("role") == "user":
+        history_msgs = single_msgs[:-1]
+    else:
+        history_msgs = single_msgs
+
+    # 2️⃣ 内心闪回（若存在）：注入 4 模块结论
     dream_result = role_data.get("dream_result", "")
     dream_since_idx = max(0, min(int(role_data.get("dream_since_index") or 0), len(single_msgs)))
     if dream_result and dream_since_idx > 0:
@@ -2343,18 +2407,29 @@ def build_single_chat_payload(role_data, target_girl, active_user_text):
         payload.append({"role": "assistant",
                         "content": "（这些过往的片段、默契与心绪早已沉进本能里，你抬眼看向我，顺着当下的气氛自然接续下去。）……"})
 
-    # 3️⃣ 未压缩的全量近期历史（自上次总结切点以来逐字保留，对齐 harness 保留尾部策略）
-    cut = max(0, min(int(role_data.get("compaction_cut") or 0), len(single_msgs)))
+    # 3️⃣ 未压缩的近期历史：展开为真实的 user / assistant 交替多轮消息（替代原先压扁进单条 user）
+    cut = max(0, min(int(role_data.get("compaction_cut") or 0), len(history_msgs)))
     hist_start = max(cut, dream_since_idx if (dream_result and dream_since_idx > 0) else 0)
-    tail = single_msgs[hist_start:]
-    if tail:
-        recent_injection = (
-            "🎬【近期对话历史】\n"
-            "（自上一次记忆总结以来你与玩家的全部对话流水，请全盘继承，保持记忆连贯）\n\n"
-            + format_span(tail, target_girl)
-        )
-        payload.append({"role": "user", "content": recent_injection})
-        payload.append({"role": "assistant", "content": "（回忆着此前发生的一切，随时可以接着往下演。）"})
+    tail = history_msgs[hist_start:]
+
+    normalized_tail = []
+    for m in tail:
+        role = "user" if m.get("role") == "user" else "assistant"
+        content = clean_msg_content(m.get("content", ""))
+        if not content:
+            continue
+        # 防止删单条消息后出现连续同角色，自动合并
+        if normalized_tail and normalized_tail[-1]["role"] == role:
+            normalized_tail[-1]["content"] += "\n\n" + content
+        else:
+            normalized_tail.append({"role": role, "content": content})
+
+    # 确保历史开篇不出现 system -> assistant 或 assistant -> assistant
+    if normalized_tail and normalized_tail[0]["role"] == "assistant":
+        if payload[-1]["role"] in ("system", "assistant"):
+            payload.append({"role": "user", "content": "（承接此前剧情）"})
+
+    payload.extend(normalized_tail)
 
     # 4️⃣ 最新行动 + 叙事协议（原逻辑整体迁移）
     if "继续推演" in active_user_text or "重算" in active_user_text:
@@ -2394,7 +2469,13 @@ def build_single_chat_payload(role_data, target_girl, active_user_text):
         f"⚡⚡⚡【最高优先级执行指令 —— 舞台导演小说吐字规范】：\n"
         f"{active_protocol}"
     )
-    payload.append({"role": "user", "content": ultimate_user_content})
+
+    # 若历史末尾因删消息残留了一条未回复的 user，则合并进最后一条 user，保持严格交替
+    if payload[-1]["role"] == "user":
+        payload[-1]["content"] = payload[-1]["content"] + "\n\n" + ultimate_user_content
+    else:
+        payload.append({"role": "user", "content": ultimate_user_content})
+
     return payload, current_word_batch
 
 
@@ -4577,10 +4658,15 @@ else:
             overflow_retried = False
             refusal_retry_count = 0
             final_is_refusal = False
+            retry_temperatures = (1.0, 1.15, 1.3, 0.9)
 
             try:
                 while True:  # 🧠 外层：上下文溢出兜底（对齐 compaction-basic 的溢出恢复，最多重试一次）
                     try:
+                        finish_reason = None
+                        current_temp = retry_temperatures[
+                            min(refusal_retry_count, len(retry_temperatures) - 1)
+                        ]
                         while loop_count < max_loops:
                             loop_count += 1
                             response = client.chat.completions.create(
@@ -4589,7 +4675,7 @@ else:
                                 stream=True,
                                 max_tokens=8192,
                                 timeout=60.0,
-                                temperature=1.0,
+                                temperature=current_temp,
                                 frequency_penalty=0.25,
                                 extra_body={"thinking": {"type": "enabled"}}
                             )
@@ -4626,7 +4712,7 @@ else:
                             else:
                                 break
 
-                        # 单聊模型若直接拒答，自动重试；连续多次仍拒答时绝不写入历史，避免污染后续上下文。
+                        # 单聊模型若触发真实拒答，保持干净的多轮结构并微调温度自动重试，不追加“拒答”字眼提示。
                         if (not full_story_response.strip()
                                 or is_refusal_response(full_story_response, finish_reason)):
                             if refusal_retry_count < SINGLE_CHAT_REFUSAL_MAX_RETRIES:
@@ -4634,19 +4720,12 @@ else:
                                 full_story_response = ""
                                 loop_count = 0
                                 loop_payload = list(cleaned_api_payload)
-                                loop_payload.append({
-                                    "role": "user",
-                                    "content": (
-                                        "【重试提示】上一版回复疑似触发了拒答。请重新生成本轮单聊回复，"
-                                        "严格遵守上方角色设定和输出格式，不要复述拒答、免责声明或解释，"
-                                        "直接从正式角色回复开始。"
-                                    ),
-                                })
                                 with response_placeholder.container():
                                     st.markdown(
-                                        f"🔄 *检测到拒答措辞，正在自动重新生成（第 "
+                                        f"🔄 *检测到模型拒答，正在自动重新生成（第 "
                                         f"{refusal_retry_count}/{SINGLE_CHAT_REFUSAL_MAX_RETRIES} 次）…*"
                                     )
+                                time.sleep(0.4)
                                 continue
 
                             final_is_refusal = True
@@ -4665,8 +4744,9 @@ else:
                                 save_local_data()
                                 full_story_response = ""
                                 loop_count = 0
-                                loop_payload, current_word_batch = build_single_chat_payload(
+                                cleaned_api_payload, current_word_batch = build_single_chat_payload(
                                     role_data, target_girl, active_user_text)
+                                loop_payload = list(cleaned_api_payload)
                                 with response_placeholder.container():
                                     st.markdown("📦 *早期历史已归档完毕，正在重新演绎本轮…*")
                                 continue
