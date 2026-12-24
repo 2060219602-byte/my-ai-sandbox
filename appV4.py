@@ -1099,11 +1099,18 @@ html, body, [data-testid="stApp"], [data-testid="stAppViewContainer"] {{
 [data-testid="stDecoration"],
 #MainMenu,
 footer,
+[data-testid="stFooter"],
 [data-testid="stStatusWidget"],
 [data-testid="stAppDeployButton"],
-.stAppDeployButton {{
+.stAppDeployButton,
+[data-testid="manage-app-button"],
+[class*="viewerBadge"],
+[class*="profileContainer"],
+[class*="profilePreview"],
+a[href*="streamlit.io/cloud"] {{
     display: none !important;
     visibility: hidden !important;
+    pointer-events: none !important;
 }}
 
 [data-testid="stHeader"] {{
@@ -2514,11 +2521,16 @@ pre, code {{
         -webkit-tap-highlight-color: transparent !important;
     }}
 
-    /* 释放全屏宽度，顶部留出安全距离确保左上角侧栏按钮永不遮挡剧场名片 */
+    /* 释放全屏宽度：顶部避开侧栏按钮，底部额外留出缓冲避免快捷动作栏被抬升后的输入框遮挡 */
     [data-testid="stMainBlockContainer"],
     .main .block-container {{
         max-width: 100% !important;
-        padding: 2.35rem 0.68rem 1.2rem 0.68rem !important;
+        padding: 2.35rem 0.68rem 2.2rem 0.68rem !important;
+    }}
+    [data-testid="stBottom"] {{
+        padding-top: 0.45rem !important;
+        padding-bottom: calc(3.5rem + env(safe-area-inset-bottom, 0px)) !important;
+        background: linear-gradient(to top, var(--bg-canvas-solid) 82%, var(--bg-canvas-fade) 100%) !important;
     }}
     [data-testid="stBottomBlockContainer"] {{
         max-width: 100% !important;
