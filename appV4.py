@@ -1,13 +1,21 @@
 import streamlit as st
 
+st.set_page_config(
+    page_title="私语剧场 · Literary RP Atelier",
+    page_icon="✦",
+    layout="wide",
+    initial_sidebar_state="auto",
+)
+
 from openai import OpenAI
+import base64
+import html
 import json
 import os
 import random
-import time  # ✨ 用于群聊历史的物理时间线排序
-import threading  # ✨ 引入线程锁，彻底防止多并发导致的数据文件归零
 import re  # ✨ 引入正则表达式
-import time
+import threading  # ✨ 引入线程锁，彻底防止多并发导致的数据文件归零
+import time  # ✨ 用于群聊历史的物理时间线排序
 
 # =========================================================
 # 🧠 DSH 式上下文引擎（方案 B：章节追加 + 满额归并 + 动态状态卡）
@@ -699,20 +707,37 @@ def compact_history(role_data, char_name, archivist_system_prompt, llm_call, *,
 
 # ☁️ 定义服务器本地保存数据的隐藏 JSON 文件路径
 DATA_FILE = "sandbox_private_db.json"
-model_name = st.sidebar.text_input("模型名称 (Model)", value="deepseek-v4-pro")
+
+
+def safe_get_secret(section, key=None, default=""):
+    """安全读取 st.secrets，避免本地无 secrets.toml 时抛出异常。"""
+    try:
+        if section not in st.secrets:
+            return default
+        if key is None:
+            return st.secrets[section]
+        sec = st.secrets[section]
+        return sec[key] if key in sec else default
+    except Exception:
+        return default
+
+
+# 模型名称默认从 session_state 读取（由侧边栏「⚙️ 系统」面板统一维护）
+if "model_name_input" not in st.session_state:
+    st.session_state.model_name_input = "deepseek-v4-pro"
+model_name = st.session_state.model_name_input
 
 # =========================================================
 # ✨ 修改后的初始化区域：完美的无感自动加载，极度干净！
 # =========================================================
-# 1. 自动加载 DeepSeek 聊天客户端
-ds_key = st.secrets["deepseek"]["api_key"] if "deepseek" in st.secrets else ""
-client = OpenAI(api_key=ds_key, base_url="https://api.deepseek.com/v1")
+# 1. 自动加载 DeepSeek 聊天客户端（优先读取界面实时配置，其次读取 secrets；未配置时优雅占位防止启动报错）
+_secret_ds_key = safe_get_secret("deepseek", "api_key", "")
+ds_key = st.session_state.get("deepseek_api_key_input", _secret_ds_key) or _secret_ds_key
+client = OpenAI(api_key=ds_key or "sk-placeholder-until-configured", base_url="https://api.deepseek.com/v1")
 
 # 2. 自动加载 阿里云百炼 RAG 客户端
-ali_key = st.secrets["aliyun"]["api_key2"] if "aliyun" in st.secrets else ""
-ali_client_rag = OpenAI(api_key=ali_key, base_url="https://dashscope.aliyuncs.com/compatible-mode/v1")
-
-import streamlit as st
+ali_key = safe_get_secret("aliyun", "api_key2", "")
+ali_client_rag = OpenAI(api_key=ali_key or "sk-placeholder-until-configured", base_url="https://dashscope.aliyuncs.com/compatible-mode/v1")
 
 
 def run_secure_generation(user_description: str, refusal_retry_count: int = 0):
@@ -847,393 +872,2119 @@ def run_secure_generation(user_description: str, refusal_retry_count: int = 0):
 if "db_lock" not in st.session_state:
     st.session_state.db_lock = threading.Lock()
 
-# 🔒 线上全盘拦截密码锁
-if "app_password" in st.secrets:
-    correct_password = st.secrets["app_password"]["password"]
+
+# ==========================================
+# 🎨 L'Atelier Littéraire · 私语剧场视觉美学系统
+#    三套高定阅读主题（象牙书卷 / 暗夜丝绒 / 雾霭青瓷）
+#    全端深度响应：桌面端居中书卷排布 + 手机端原生 App 级宽幅沉浸体验
+# ==========================================
+ATELIER_THEMES = {
+    "ivory": {
+        "label": "象牙书卷",
+        "short": "☀️ 象牙",
+        "subtitle": "Editorial Ivory",
+        "is_dark": False,
+        "bg_canvas": "radial-gradient(ellipse 85% 45% at 50% -10%, rgba(196, 152, 114, 0.14), transparent 68%), linear-gradient(178deg, #F8F3EB 0%, #F4EDE2 52%, #FAF6EF 100%)",
+        "bg_canvas_solid": "#F5EFE5",
+        "bg_canvas_fade": "rgba(245, 239, 229, 0)",
+        "bg_sidebar": "rgba(250, 246, 240, 0.94)",
+        "bg_surface": "rgba(255, 253, 249, 0.94)",
+        "bg_surface_elevated": "#FFFFFF",
+        "bg_surface_muted": "rgba(241, 234, 223, 0.65)",
+        "bg_user": "linear-gradient(135deg, rgba(240, 232, 221, 0.88) 0%, rgba(235, 226, 214, 0.72) 100%)",
+        "bg_thought": "linear-gradient(135deg, rgba(138, 92, 118, 0.075) 0%, rgba(181, 142, 88, 0.045) 100%)",
+        "bg_telemetry": "linear-gradient(145deg, rgba(251, 247, 241, 0.92) 0%, rgba(246, 239, 231, 0.72) 100%)",
+        "text_primary": "#26201D",
+        "text_dialogue": "#150F0D",
+        "text_secondary": "#6D6057",
+        "text_muted": "#9A8B7E",
+        "text_thought": "#5B4154",
+        "accent": "#9B2C3E",
+        "accent_hover": "#7F2030",
+        "accent_soft": "rgba(155, 44, 62, 0.09)",
+        "accent_glow": "rgba(155, 44, 62, 0.20)",
+        "gold": "#B58E58",
+        "gold_soft": "rgba(181, 142, 88, 0.14)",
+        "gold_line": "rgba(181, 142, 88, 0.36)",
+        "border_subtle": "rgba(128, 102, 82, 0.15)",
+        "border_strong": "rgba(155, 44, 62, 0.30)",
+        "shadow_card": "0 14px 34px -18px rgba(48, 28, 18, 0.14), 0 2px 8px -2px rgba(48, 28, 18, 0.05)",
+        "shadow_float": "0 18px 42px -14px rgba(42, 22, 16, 0.16)",
+        "input_bg": "#FFFFFF",
+        "input_border": "rgba(140, 114, 92, 0.28)",
+        "grain_opacity": "0.028",
+        "btn_bg": "rgba(255, 252, 247, 0.88)",
+        "btn_hover_bg": "rgba(155, 44, 62, 0.07)",
+        "primary_btn_bg": "linear-gradient(135deg, #9B2C3E 0%, #7C2232 100%)",
+        "primary_btn_text": "#FFF9F4",
+        "popover_bg": "#FFFDF9",
+        "avatar_ring": "rgba(181, 142, 88, 0.55)",
+    },
+    "noir": {
+        "label": "暗夜丝绒",
+        "short": "🌙 丝绒",
+        "subtitle": "Velvet Noir",
+        "is_dark": True,
+        "bg_canvas": "radial-gradient(ellipse 85% 42% at 50% -8%, rgba(168, 66, 88, 0.18), transparent 66%), radial-gradient(ellipse 60% 35% at 85% 95%, rgba(186, 144, 88, 0.08), transparent 70%), linear-gradient(180deg, #110F13 0%, #161218 50%, #100E12 100%)",
+        "bg_canvas_solid": "#131015",
+        "bg_canvas_fade": "rgba(19, 16, 21, 0)",
+        "bg_sidebar": "rgba(20, 17, 23, 0.96)",
+        "bg_surface": "rgba(28, 23, 31, 0.90)",
+        "bg_surface_elevated": "#231E27",
+        "bg_surface_muted": "rgba(40, 33, 44, 0.72)",
+        "bg_user": "linear-gradient(135deg, rgba(44, 37, 49, 0.88) 0%, rgba(35, 29, 39, 0.76) 100%)",
+        "bg_thought": "linear-gradient(135deg, rgba(196, 126, 156, 0.12) 0%, rgba(132, 92, 126, 0.06) 100%)",
+        "bg_telemetry": "linear-gradient(145deg, rgba(35, 29, 39, 0.92) 0%, rgba(26, 21, 29, 0.82) 100%)",
+        "text_primary": "#EAE2D7",
+        "text_dialogue": "#FBF4EA",
+        "text_secondary": "#B2A59A",
+        "text_muted": "#81756D",
+        "text_thought": "#D8BDD0",
+        "accent": "#DA7486",
+        "accent_hover": "#E88999",
+        "accent_soft": "rgba(218, 116, 134, 0.15)",
+        "accent_glow": "rgba(218, 116, 134, 0.28)",
+        "gold": "#CCA772",
+        "gold_soft": "rgba(204, 167, 114, 0.16)",
+        "gold_line": "rgba(204, 167, 114, 0.34)",
+        "border_subtle": "rgba(224, 200, 178, 0.12)",
+        "border_strong": "rgba(218, 116, 134, 0.36)",
+        "shadow_card": "0 18px 44px -18px rgba(0, 0, 0, 0.62), 0 1px 0 rgba(255, 240, 224, 0.05) inset",
+        "shadow_float": "0 22px 54px -14px rgba(0, 0, 0, 0.72)",
+        "input_bg": "#1D1821",
+        "input_border": "rgba(218, 192, 168, 0.20)",
+        "grain_opacity": "0.022",
+        "btn_bg": "rgba(38, 32, 43, 0.90)",
+        "btn_hover_bg": "rgba(218, 116, 134, 0.14)",
+        "primary_btn_bg": "linear-gradient(135deg, #B84A5E 0%, #8E3043 100%)",
+        "primary_btn_text": "#FFF8F3",
+        "popover_bg": "#211C25",
+        "avatar_ring": "rgba(204, 167, 114, 0.50)",
+    },
+    "celadon": {
+        "label": "雾霭青瓷",
+        "short": "🌿 青瓷",
+        "subtitle": "Misty Celadon",
+        "is_dark": False,
+        "bg_canvas": "radial-gradient(ellipse 85% 45% at 50% -10%, rgba(112, 152, 140, 0.14), transparent 68%), linear-gradient(178deg, #F0F4F1 0%, #E9EFEA 52%, #F4F7F5 100%)",
+        "bg_canvas_solid": "#EDF2EE",
+        "bg_canvas_fade": "rgba(237, 242, 238, 0)",
+        "bg_sidebar": "rgba(243, 247, 244, 0.94)",
+        "bg_surface": "rgba(252, 254, 252, 0.94)",
+        "bg_surface_elevated": "#FFFFFF",
+        "bg_surface_muted": "rgba(225, 235, 230, 0.65)",
+        "bg_user": "linear-gradient(135deg, rgba(224, 234, 229, 0.88) 0%, rgba(215, 227, 221, 0.72) 100%)",
+        "bg_thought": "linear-gradient(135deg, rgba(47, 99, 87, 0.07) 0%, rgba(166, 134, 88, 0.04) 100%)",
+        "bg_telemetry": "linear-gradient(145deg, rgba(244, 248, 245, 0.92) 0%, rgba(235, 242, 238, 0.75) 100%)",
+        "text_primary": "#1F2824",
+        "text_dialogue": "#101815",
+        "text_secondary": "#596862",
+        "text_muted": "#85948D",
+        "text_thought": "#34544C",
+        "accent": "#2E6457",
+        "accent_hover": "#224E43",
+        "accent_soft": "rgba(46, 100, 87, 0.09)",
+        "accent_glow": "rgba(46, 100, 87, 0.20)",
+        "gold": "#A58555",
+        "gold_soft": "rgba(165, 133, 85, 0.14)",
+        "gold_line": "rgba(165, 133, 85, 0.34)",
+        "border_subtle": "rgba(46, 76, 66, 0.14)",
+        "border_strong": "rgba(46, 100, 87, 0.30)",
+        "shadow_card": "0 14px 32px -18px rgba(24, 48, 40, 0.12), 0 2px 8px -2px rgba(24, 48, 40, 0.04)",
+        "shadow_float": "0 18px 40px -14px rgba(20, 42, 34, 0.14)",
+        "input_bg": "#FFFFFF",
+        "input_border": "rgba(62, 94, 84, 0.24)",
+        "grain_opacity": "0.024",
+        "btn_bg": "rgba(252, 254, 252, 0.90)",
+        "btn_hover_bg": "rgba(46, 100, 87, 0.08)",
+        "primary_btn_bg": "linear-gradient(135deg, #2E6457 0%, #204A40 100%)",
+        "primary_btn_text": "#F7FBF9",
+        "popover_bg": "#FCFDFC",
+        "avatar_ring": "rgba(165, 133, 85, 0.50)",
+    },
+}
+
+FONT_SCALES = {
+    "compact": {"label": "精致紧凑", "desktop_px": "16.5px", "mobile_px": "15.5px", "lh": "1.88"},
+    "standard": {"label": "舒悦书卷", "desktop_px": "18px", "mobile_px": "16.5px", "lh": "1.96"},
+    "large": {"label": "宽阔沉浸", "desktop_px": "19.5px", "mobile_px": "17.5px", "lh": "2.02"},
+}
+
+
+def inject_atelier_styles(theme_key="ivory", font_scale="standard"):
+    """注入高定文学剧场 CSS 变量、桌面+手机全端响应式排版与控件主题化样式。"""
+    t = ATELIER_THEMES.get(theme_key, ATELIER_THEMES["ivory"])
+    fs = FONT_SCALES.get(font_scale, FONT_SCALES["standard"])
+    color_scheme = "dark" if t["is_dark"] else "light"
+
+    fonts_html = (
+        '<link rel="preconnect" href="https://fonts.googleapis.com">'
+        '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+        '<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600&family=Noto+Serif+SC:wght@400;500;600;700&display=swap" rel="stylesheet">'
+    )
+
+    css_rules = f"""
+:root {{
+    color-scheme: {color_scheme};
+    --bg-canvas: {t['bg_canvas']};
+    --bg-canvas-solid: {t['bg_canvas_solid']};
+    --bg-canvas-fade: {t['bg_canvas_fade']};
+    --bg-sidebar: {t['bg_sidebar']};
+    --bg-surface: {t['bg_surface']};
+    --bg-surface-elevated: {t['bg_surface_elevated']};
+    --bg-surface-muted: {t['bg_surface_muted']};
+    --bg-user: {t['bg_user']};
+    --bg-thought: {t['bg_thought']};
+    --bg-telemetry: {t['bg_telemetry']};
+    --text-primary: {t['text_primary']};
+    --text-dialogue: {t['text_dialogue']};
+    --text-secondary: {t['text_secondary']};
+    --text-muted: {t['text_muted']};
+    --text-thought: {t['text_thought']};
+    --accent: {t['accent']};
+    --accent-hover: {t['accent_hover']};
+    --accent-soft: {t['accent_soft']};
+    --accent-glow: {t['accent_glow']};
+    --gold: {t['gold']};
+    --gold-soft: {t['gold_soft']};
+    --gold-line: {t['gold_line']};
+    --border-subtle: {t['border_subtle']};
+    --border-strong: {t['border_strong']};
+    --shadow-card: {t['shadow_card']};
+    --shadow-float: {t['shadow_float']};
+    --input-bg: {t['input_bg']};
+    --input-border: {t['input_border']};
+    --btn-bg: {t['btn_bg']};
+    --btn-hover-bg: {t['btn_hover_bg']};
+    --primary-btn-bg: {t['primary_btn_bg']};
+    --primary-btn-text: {t['primary_btn_text']};
+    --popover-bg: {t['popover_bg']};
+    --avatar-ring: {t['avatar_ring']};
+    --prose-size: {fs['desktop_px']};
+    --prose-size-mobile: {fs['mobile_px']};
+    --prose-lh: {fs['lh']};
+    --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+    --font-display: "Cormorant Garamond", "Noto Serif SC", "Songti SC", Georgia, serif;
+    --font-ui: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+}}
+
+/* ========== 全局画布 + 细腻纸纹肌理 ========== */
+html, body, [data-testid="stApp"], [data-testid="stAppViewContainer"] {{
+    background: var(--bg-canvas) !important;
+    background-attachment: fixed !important;
+    color: var(--text-primary) !important;
+    font-family: var(--font-ui) !important;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden !important;
+}}
+
+[data-testid="stAppViewContainer"]::before {{
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    opacity: {t['grain_opacity']};
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}}
+
+::selection {{
+    background: var(--accent-soft);
+    color: var(--accent);
+}}
+
+/* ========== 隐藏杂乱原生装饰，保留并美化侧边栏呼出按钮 ========== */
+[data-testid="stDecoration"],
+#MainMenu,
+footer,
+[data-testid="stStatusWidget"],
+[data-testid="stAppDeployButton"],
+.stAppDeployButton {{
+    display: none !important;
+    visibility: hidden !important;
+}}
+
+[data-testid="stHeader"] {{
+    background: transparent !important;
+    backdrop-filter: none !important;
+    height: 3rem !important;
+    z-index: 50 !important;
+}}
+
+[data-testid="stToolbar"] {{
+    right: 0.75rem !important;
+}}
+
+[data-testid="stHeader"] button,
+[data-testid="stSidebarCollapsedControl"] button,
+[data-testid="collapsedControl"] button,
+[data-testid="stExpandSidebarButton"] {{
+    background: var(--bg-surface-elevated) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--gold-line) !important;
+    border-radius: 999px !important;
+    box-shadow: var(--shadow-card) !important;
+    backdrop-filter: blur(14px) !important;
+    transition: all 0.2s ease !important;
+}}
+[data-testid="stHeader"] button svg,
+[data-testid="stExpandSidebarButton"] svg,
+[data-testid="stSidebarCollapsedControl"] svg {{
+    fill: var(--text-primary) !important;
+    color: var(--text-primary) !important;
+}}
+
+[data-testid="stHeader"] button:hover,
+[data-testid="stExpandSidebarButton"]:hover {{
+    border-color: var(--border-strong) !important;
+    color: var(--accent) !important;
+    transform: translateY(-1px);
+}}
+
+/* ========== 主阅读列：桌面端黄金书卷宽度 860px ========== */
+[data-testid="stMainBlockContainer"],
+.main .block-container {{
+    position: relative;
+    z-index: 1;
+    max-width: 860px !important;
+    margin: 0 auto !important;
+    padding: 0.75rem 2rem 2.2rem 2rem !important;
+}}
+
+/* ========== 侧边栏：高定工作台抽屉 ========== */
+[data-testid="stSidebar"] {{
+    background: var(--bg-sidebar) !important;
+    backdrop-filter: blur(22px) !important;
+    -webkit-backdrop-filter: blur(22px) !important;
+    border-right: 1px solid var(--border-subtle) !important;
+    font-family: var(--font-ui) !important;
+    color: var(--text-primary) !important;
+}}
+
+[data-testid="stSidebar"] > div:first-child {{
+    padding-top: 0.9rem !important;
+}}
+
+[data-testid="stSidebarContent"] {{
+    padding: 0.6rem 1rem 2rem 1rem !important;
+}}
+
+[data-testid="stSidebar"] h1,
+[data-testid="stSidebar"] h2,
+[data-testid="stSidebar"] h3,
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] span,
+[data-testid="stSidebar"] label {{
+    color: var(--text-primary) !important;
+}}
+
+[data-testid="stSidebar"] .stCaption,
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"],
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {{
+    color: var(--text-secondary) !important;
+    font-size: 12.5px !important;
+    line-height: 1.55 !important;
+}}
+
+/* 侧边栏品牌徽章 */
+.atelier-brand {{
+    padding: 0.35rem 0.2rem 0.75rem 0.2rem;
+    margin-bottom: 0.55rem;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+}}
+.atelier-brand-left {{
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+}}
+.atelier-crest {{
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--primary-btn-bg);
+    color: var(--primary-btn-text);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-display);
+    font-size: 18px;
+    box-shadow: 0 6px 16px -6px var(--accent-glow);
+    flex-shrink: 0;
+}}
+.atelier-brand-title {{
+    font-family: var(--font-serif);
+    font-size: 16.5px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    color: var(--text-primary);
+    line-height: 1.2;
+}}
+.atelier-brand-sub {{
+    font-family: var(--font-display);
+    font-size: 11px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--gold);
+    margin-top: 2px;
+}}
+
+/* 侧边栏分区小眉标 */
+.sidebar-section-label {{
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin: 0.85rem 0 0.4rem 0.1rem;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}}
+.sidebar-section-label::after {{
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border-subtle);
+}}
+
+/* 侧边栏 Tabs 高定胶囊风格（消除暗夜模式右侧白色渐隐遮罩） */
+[data-testid="stSidebar"] [data-testid="stTabs"] [role="tablist"],
+[data-testid="stSidebar"] [data-testid="stTabs"] [data-baseweb="tab-list"] {{
+    display: flex !important;
+    flex-direction: row !important;
+    width: 100% !important;
+    gap: 3px !important;
+    background: var(--bg-surface-muted) !important;
+    padding: 4px !important;
+    border-radius: 12px !important;
+    border: 1px solid var(--border-subtle) !important;
+    margin-bottom: 0.75rem !important;
+    overflow: hidden !important;
+    box-shadow: none !important;
+}}
+[data-testid="stSidebar"] [data-testid="stTabs"] [data-baseweb="tab-list"]::before,
+[data-testid="stSidebar"] [data-testid="stTabs"] [data-baseweb="tab-list"]::after,
+[data-testid="stSidebar"] [data-testid="stTabs"] [role="tablist"]::before,
+[data-testid="stSidebar"] [data-testid="stTabs"] [role="tablist"]::after {{
+    display: none !important;
+    content: none !important;
+    background: none !important;
+}}
+[data-testid="stSidebar"] [data-testid="stTabs"] [data-baseweb="tab-list"] > div:not([role="tab"]),
+[data-testid="stSidebar"] [data-testid="stTabs"] [data-baseweb="tab-highlight"],
+[data-testid="stSidebar"] [data-testid="stTabs"] [data-baseweb="tab-border"],
+[data-testid="stSidebar"] [data-testid="stTabs"] [style*="linear-gradient"] {{
+    display: none !important;
+    background: transparent !important;
+    background-image: none !important;
+}}
+[data-testid="stSidebar"] [data-testid="stTabs"] [role="tab"] {{
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    width: 25% !important;
+    margin: 0 !important;
+    justify-content: center !important;
+    border-radius: 9px !important;
+    padding: 6px 2px !important;
+    font-size: 13px !important;
+    font-weight: 500 !important;
+    color: var(--text-secondary) !important;
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    transition: all 0.2s ease !important;
+    min-height: 34px !important;
+    white-space: nowrap !important;
+}}
+[data-testid="stSidebar"] [data-testid="stTabs"] [role="tab"] p {{
+    font-size: 13px !important;
+    white-space: nowrap !important;
+    margin: 0 !important;
+}}
+[data-testid="stSidebar"] [data-testid="stTabs"] [role="tab"][aria-selected="true"] {{
+    background: var(--accent-soft) !important;
+    border: 1px solid var(--border-strong) !important;
+    color: var(--accent) !important;
+    font-weight: 600 !important;
+    box-shadow: 0 2px 10px -4px var(--accent-glow) !important;
+}}
+[data-testid="stSidebar"] [data-testid="stTabs"] [role="tab"][aria-selected="true"] p {{
+    color: var(--accent) !important;
+    font-weight: 600 !important;
+}}
+@media (min-width: 769px) {{
+    section[data-testid="stSidebar"][aria-expanded="true"] {{
+        width: 308px !important;
+        min-width: 308px !important;
+    }}
+}}
+section[data-testid="stSidebar"][aria-expanded="false"] {{
+    width: 0 !important;
+    min-width: 0 !important;
+    max-width: 0 !important;
+    transform: translateX(-108%) !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+    border-right: none !important;
+}}
+
+/* 上下文记忆水位仪表盘卡 */
+.ctx-gauge-card {{
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 14px;
+    padding: 13px 14px;
+    margin: 0.45rem 0 0.75rem 0;
+    box-shadow: var(--shadow-card);
+}}
+.ctx-gauge-head {{
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 8px;
+}}
+.ctx-gauge-title {{
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    letter-spacing: 0.04em;
+}}
+.ctx-gauge-pct {{
+    font-family: var(--font-display);
+    font-size: 19px;
+    font-weight: 600;
+    color: var(--accent);
+}}
+.ctx-gauge-track {{
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bg-surface-muted);
+    overflow: hidden;
+    margin-bottom: 9px;
+}}
+.ctx-gauge-fill {{
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--gold) 0%, var(--accent) 100%);
+    transition: width 0.4s ease;
+}}
+.ctx-gauge-meta {{
+    font-size: 11.5px;
+    color: var(--text-muted);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+}}
+.ctx-pips {{
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border-subtle);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    flex-wrap: wrap;
+}}
+.ctx-pip {{
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    background: var(--border-subtle);
+}}
+.ctx-pip.active {{
+    background: var(--accent);
+    box-shadow: 0 0 6px var(--accent-glow);
+}}
+
+/* 群成员胶囊列表 */
+.member-pill-list {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0.35rem 0 0.7rem 0;
+}}
+.member-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    font-size: 12.5px;
+    color: var(--text-primary);
+}}
+.member-pill-dot {{
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--gold);
+}}
+
+/* ========== 主舞台顶部：高定剧场名片 Masthead ========== */
+.stage-masthead {{
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 20px;
+    padding: 1.05rem 1.35rem;
+    margin: 0.1rem 0 0.85rem 0;
+    box-shadow: var(--shadow-card);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    position: relative;
+    overflow: hidden;
+}}
+.stage-masthead::before {{
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent 0%, var(--gold-line) 25%, var(--accent) 50%, var(--gold-line) 75%, transparent 100%);
+    opacity: 0.72;
+}}
+.masthead-left {{
+    display: flex;
+    align-items: center;
+    gap: 0.95rem;
+    min-width: 0;
+    flex: 1;
+}}
+.avatar-medallion {{
+    border-radius: 50%;
+    padding: 2.5px;
+    background: linear-gradient(135deg, var(--gold) 0%, var(--accent) 100%);
+    box-shadow: 0 6px 18px -6px var(--accent-glow);
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}}
+.avatar-medallion-inner {{
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--bg-surface-elevated);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-serif);
+    font-weight: 700;
+    color: var(--accent);
+}}
+.avatar-medallion-inner img {{
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}}
+.group-medallion-stack {{
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+}}
+.group-medallion-stack .avatar-medallion:not(:first-child) {{
+    margin-left: -14px;
+}}
+.masthead-info {{
+    min-width: 0;
+    flex: 1;
+}}
+.masthead-eyebrow {{
+    font-family: var(--font-display);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--gold);
+    margin-bottom: 2px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}}
+.masthead-title {{
+    font-family: var(--font-serif);
+    font-size: 1.42rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    letter-spacing: 0.05em;
+    line-height: 1.28;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}}
+.masthead-chips {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 7px;
+}}
+.meta-chip {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2.5px 9px;
+    border-radius: 999px;
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: var(--bg-surface-muted);
+    border: 1px solid var(--border-subtle);
+    line-height: 1.45;
+    max-width: 100%;
+}}
+.meta-chip.accent {{
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-color: var(--border-strong);
+}}
+.meta-chip.gold {{
+    color: var(--gold);
+    background: var(--gold-soft);
+    border-color: var(--gold-line);
+}}
+.meta-chip-dot {{
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    flex-shrink: 0;
+}}
+
+/* ========== 可瞬时展开的时空锚点卡片 (零刷新延迟) ========== */
+details.scene-accordion {{
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 15px;
+    margin: 0 0 1.1rem 0;
+    box-shadow: 0 6px 20px -14px rgba(0, 0, 0, 0.14);
+    overflow: hidden;
+    transition: border-color 0.25s ease;
+}}
+details.scene-accordion[open] {{
+    border-color: var(--gold-line);
+}}
+details.scene-accordion summary {{
+    list-style: none;
+    cursor: pointer;
+    padding: 0.72rem 1.05rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    user-select: none;
+    font-family: var(--font-ui);
+}}
+details.scene-accordion summary::-webkit-details-marker {{
+    display: none;
+}}
+.scene-summary-left {{
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    min-width: 0;
+    flex: 1;
+}}
+.scene-badge {{
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--gold);
+    background: var(--gold-soft);
+    border: 1px solid var(--gold-line);
+    padding: 2px 8px;
+    border-radius: 999px;
+    flex-shrink: 0;
+}}
+.scene-preview-text {{
+    font-family: var(--font-serif);
+    font-size: 13.5px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}}
+.scene-chevron {{
+    font-size: 11px;
+    color: var(--text-muted);
+    transition: transform 0.22s ease;
+    flex-shrink: 0;
+}}
+details.scene-accordion[open] .scene-chevron {{
+    transform: rotate(180deg);
+}}
+.scene-body {{
+    padding: 0.2rem 1.1rem 0.95rem 1.1rem;
+    border-top: 1px dashed var(--border-subtle);
+}}
+.scene-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 0.55rem 0.85rem;
+    margin-top: 0.65rem;
+}}
+.scene-kv {{
+    background: var(--bg-surface-muted);
+    border-radius: 10px;
+    padding: 0.52rem 0.72rem;
+    border: 1px solid var(--border-subtle);
+}}
+.scene-k {{
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--gold);
+    margin-bottom: 2px;
+}}
+.scene-v {{
+    font-family: var(--font-serif);
+    font-size: 13.8px;
+    line-height: 1.65;
+    color: var(--text-primary);
+}}
+.scene-raw-prose {{
+    font-family: var(--font-serif);
+    font-size: 14px;
+    line-height: 1.78;
+    color: var(--text-secondary);
+    margin-top: 0.6rem;
+    white-space: pre-wrap;
+}}
+
+/* ========== 帷幕轻启：空会话引导卡片 ========== */
+.empty-stage-card {{
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 22px;
+    padding: 2.6rem 1.8rem;
+    margin: 1.4rem 0 1.6rem 0;
+    text-align: center;
+    box-shadow: var(--shadow-card);
+    position: relative;
+    overflow: hidden;
+}}
+.empty-stage-ornament {{
+    font-family: var(--font-display);
+    font-size: 26px;
+    color: var(--gold);
+    margin-bottom: 0.65rem;
+    letter-spacing: 0.35em;
+}}
+.empty-stage-title {{
+    font-family: var(--font-serif);
+    font-size: 1.32rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    letter-spacing: 0.08em;
+    margin-bottom: 0.5rem;
+}}
+.empty-stage-desc {{
+    font-family: var(--font-serif);
+    font-size: 14.5px;
+    line-height: 1.85;
+    color: var(--text-secondary);
+    max-width: 460px;
+    margin: 0 auto;
+}}
+.empty-stage-tips {{
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 1.25rem;
+}}
+
+/* ========== 核心：高定文学书卷聊天气泡 ========== */
+@keyframes atelierFadeUp {{
+    from {{ opacity: 0; transform: translateY(8px); }}
+    to {{ opacity: 1; transform: translateY(0); }}
+}}
+
+[data-testid="stChatMessage"] {{
+    background: transparent !important;
+    border: none !important;
+    padding: 0.35rem 0 !important;
+    margin: 0.4rem 0 0.25rem 0 !important;
+    gap: 0.85rem !important;
+    animation: atelierFadeUp 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}}
+
+/* 头像精细圆框 */
+[data-testid="stChatMessageAvatarUser"],
+[data-testid="stChatMessageAvatarAssistant"],
+[data-testid="stChatMessageAvatarCustom"],
+[data-testid="stChatMessage"] [data-testid*="Avatar"],
+[data-testid="stChatMessage"] > div:has(+ [data-testid="stChatMessageContent"]) {{
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px !important;
+    border-radius: 50% !important;
+    border: 1.5px solid var(--avatar-ring) !important;
+    background: var(--bg-surface-elevated) !important;
+    box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.14) !important;
+    overflow: hidden !important;
+    margin-top: 4px !important;
+}}
+[data-testid="stChatMessage"] [data-testid*="Avatar"] > div,
+[data-testid="stChatMessage"] [data-testid*="Avatar"] span,
+[data-testid="stChatMessage"] > div:has(+ [data-testid="stChatMessageContent"]) > div,
+[data-testid="stChatMessage"] > div:has(+ [data-testid="stChatMessageContent"]) span {{
+    background: transparent !important;
+    color: var(--text-primary) !important;
+}}
+[data-testid="stChatMessage"] > div:has(+ [data-testid="stChatMessageContent"]) img {{
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: cover !important;
+    border-radius: 50% !important;
+}}
+[data-testid="stChatMessage"] [data-testid*="Avatar"] img {{
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: cover !important;
+    border-radius: 50% !important;
+}}
+
+/* AI 文学书卷卡 (确定性类选择器，跨版本 100% 生效) */
+[data-testid="stChatMessage"]:has(.chat-role-assistant) {{
+    background: var(--bg-surface) !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-left: 3.5px solid var(--accent) !important;
+    border-radius: 18px !important;
+    padding: 1.35rem 1.7rem 1.4rem 1.55rem !important;
+    box-shadow: var(--shadow-card) !important;
+    backdrop-filter: blur(12px) !important;
+    -webkit-backdrop-filter: blur(12px) !important;
+    margin-top: 0.55rem !important;
+}}
+
+/* 玩家行动提示卡 */
+[data-testid="stChatMessage"]:has(.chat-role-user) {{
+    background: var(--bg-user) !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: 16px !important;
+    padding: 0.95rem 1.3rem !important;
+    box-shadow: 0 6px 18px -12px rgba(0, 0, 0, 0.10) !important;
+    margin-top: 0.75rem !important;
+    margin-left: 3.2rem !important;
+}}
+
+/* 隐藏定位标记本身 */
+.chat-role-marker {{
+    display: none !important;
+}}
+
+/* 书卷顶部角色名牌 */
+.folio-speaker-bar {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding-bottom: 0.65rem;
+    margin-bottom: 0.95rem;
+    border-bottom: 1px solid var(--border-subtle);
+}}
+.folio-speaker-left {{
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    min-width: 0;
+}}
+.folio-mini-avatar {{
+    display: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    overflow: hidden;
+    border: 1.5px solid var(--avatar-ring);
+    background: var(--bg-surface-elevated);
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-serif);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--accent);
+    flex-shrink: 0;
+}}
+.folio-mini-avatar img {{
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}}
+.folio-speaker-name {{
+    font-family: var(--font-serif);
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--accent);
+    letter-spacing: 0.08em;
+}}
+.folio-speaker-tag {{
+    font-family: var(--font-display);
+    font-size: 11px;
+    letter-spacing: 0.16em;
+    color: var(--gold);
+    text-transform: uppercase;
+}}
+.user-cue-bar {{
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 0.32rem;
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    color: var(--text-muted);
+    text-transform: uppercase;
+}}
+.user-cue-dot {{
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--gold);
+}}
+
+/* 小说正文排印：高级出版物阅读节奏 */
+.story-prose {{
+    font-family: var(--font-serif) !important;
+    font-size: var(--prose-size) !important;
+    line-height: var(--prose-lh) !important;
+    letter-spacing: 0.04em !important;
+    color: var(--text-primary) !important;
+    text-align: justify;
+    text-justify: inter-ideograph;
+}}
+.story-prose p.story-para {{
+    margin: 0 0 1.05em 0 !important;
+    text-indent: 2em !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
+    color: var(--text-primary) !important;
+    font-family: var(--font-serif) !important;
+    font-size: var(--prose-size) !important;
+    line-height: var(--prose-lh) !important;
+}}
+.story-prose p.story-para:last-child {{
+    margin-bottom: 0 !important;
+}}
+.story-dialogue {{
+    color: var(--text-dialogue) !important;
+    font-weight: 500;
+}}
+
+.user-prose p.user-para {{
+    margin: 0 0 0.55em 0 !important;
+    text-indent: 0 !important;
+    font-family: var(--font-ui) !important;
+    font-size: 15.5px !important;
+    line-height: 1.75 !important;
+    letter-spacing: 0.02em !important;
+    color: var(--text-primary) !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
+}}
+.user-prose p.user-para:last-child {{
+    margin-bottom: 0 !important;
+}}
+
+/* ========== 0️⃣ 角色心声独白：雾感梦境诗笺 ========== */
+.inner-monologue-card {{
+    position: relative;
+    background: var(--bg-thought);
+    border: 1px solid var(--border-subtle);
+    border-left: 3px solid var(--gold);
+    border-radius: 4px 14px 14px 4px;
+    padding: 0.95rem 1.2rem 1rem 1.25rem;
+    margin: 0.15rem 0 1.2rem 0;
+    box-shadow: 0 8px 22px -16px rgba(80, 40, 90, 0.25);
+}}
+.inner-monologue-header {{
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    color: var(--gold);
+    margin-bottom: 0.48rem;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-transform: uppercase;
+}}
+.inner-monologue-body {{
+    font-family: var(--font-serif);
+    font-style: italic;
+    font-size: calc(var(--prose-size) - 1px);
+    line-height: 1.88;
+    color: var(--text-thought);
+    text-indent: 2em;
+    overflow-wrap: break-word;
+    word-break: break-word;
+}}
+
+/* ========== 物理时空与多轨官能遥测卡片 ========== */
+.telemetry-card {{
+    background: var(--bg-telemetry);
+    border: 1px solid var(--border-subtle);
+    border-radius: 14px;
+    padding: 0.95rem 1.15rem;
+    margin-top: 1.1rem;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}}
+.telemetry-card.accent-rose {{
+    border-left: 3px solid var(--accent);
+}}
+.telemetry-card.accent-gold {{
+    border-left: 3px solid var(--gold);
+}}
+.telemetry-header {{
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    color: var(--accent);
+    padding-bottom: 0.5rem;
+    margin-bottom: 0.65rem;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}}
+.telemetry-card.accent-gold .telemetry-header {{
+    color: var(--gold);
+}}
+.telemetry-grid {{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.55rem 0.9rem;
+}}
+.telemetry-item {{
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    padding: 0.5rem 0.72rem;
+}}
+.telemetry-item.full-span {{
+    grid-column: 1 / -1;
+}}
+.telemetry-label {{
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+    margin-bottom: 2px;
+}}
+.telemetry-card.accent-gold .telemetry-label {{
+    color: var(--gold);
+}}
+.telemetry-value {{
+    font-family: var(--font-serif);
+    font-size: 13.8px;
+    line-height: 1.62;
+    color: var(--text-primary);
+    overflow-wrap: break-word;
+}}
+
+/* ========== 轻语级消息微操作条 (紧贴气泡右下，兼容 Streamlit 1.3x–1.5x DOM 包装) ========== */
+.msg-bar-anchor,
+.quick-dock-anchor,
+.theme-bar-anchor,
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor),
+[data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor),
+[data-testid="stVerticalBlock"] > div:has(.theme-bar-anchor),
+[data-testid="stVerticalBlock"] > div:has(.atelier-style-host) {{
+    display: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: 0 !important;
+}}
+
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div [data-testid="stHorizontalBlock"],
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div[data-testid="stHorizontalBlock"] {{
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    margin-top: -0.35rem !important;
+    margin-bottom: 0.45rem !important;
+    justify-content: flex-end !important;
+    gap: 0.45rem !important;
+    opacity: 0.88;
+    transition: opacity 0.2s ease !important;
+}}
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div [data-testid="stHorizontalBlock"]:hover,
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div[data-testid="stHorizontalBlock"]:hover {{
+    opacity: 1;
+}}
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div [data-testid="stHorizontalBlock"] button,
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div[data-testid="stHorizontalBlock"] button {{
+    min-height: 31px !important;
+    height: 31px !important;
+    padding: 2px 13px !important;
+    font-size: 12.2px !important;
+    font-weight: 500 !important;
+    border-radius: 999px !important;
+    background: var(--bg-surface) !important;
+    border: 1px solid var(--border-subtle) !important;
+    color: var(--text-secondary) !important;
+    box-shadow: 0 2px 8px -4px rgba(0, 0, 0, 0.10) !important;
+    white-space: nowrap !important;
+}}
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div [data-testid="stHorizontalBlock"] button p,
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div[data-testid="stHorizontalBlock"] button p {{
+    color: var(--text-secondary) !important;
+}}
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div [data-testid="stHorizontalBlock"] button:hover,
+[data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div[data-testid="stHorizontalBlock"] button:hover {{
+    color: var(--accent) !important;
+    border-color: var(--border-strong) !important;
+    background: var(--btn-hover-bg) !important;
+}}
+
+/* ========== 底部快捷剧场动作栏 (桌面与手机均严格保持水平 3 胶囊) ========== */
+[data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div [data-testid="stHorizontalBlock"],
+[data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div[data-testid="stHorizontalBlock"] {{
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    gap: 0.55rem !important;
+    margin: 0.55rem 0 0.25rem 0 !important;
+    padding: 0.42rem !important;
+    background: var(--bg-surface) !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: 16px !important;
+    box-shadow: var(--shadow-card) !important;
+}}
+[data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div [data-testid="stHorizontalBlock"] > div,
+[data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div[data-testid="stHorizontalBlock"] > div {{
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    width: auto !important;
+}}
+[data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div [data-testid="stHorizontalBlock"] button,
+[data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div[data-testid="stHorizontalBlock"] button {{
+    min-height: 38px !important;
+    border-radius: 11px !important;
+    font-size: 13.5px !important;
+    font-weight: 500 !important;
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    color: var(--text-primary) !important;
+    box-shadow: none !important;
+    white-space: nowrap !important;
+}}
+[data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div [data-testid="stHorizontalBlock"] button:hover,
+[data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div[data-testid="stHorizontalBlock"] button:hover {{
+    background: var(--accent-soft) !important;
+    border-color: var(--border-strong) !important;
+    color: var(--accent) !important;
+}}
+
+/* 侧边栏三主题切换条：桌面与手机均严格保持水平 3 格 */
+[data-testid="stVerticalBlock"] > div:has(.theme-bar-anchor) + div [data-testid="stHorizontalBlock"],
+[data-testid="stVerticalBlock"] > div:has(.theme-bar-anchor) + div[data-testid="stHorizontalBlock"] {{
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    margin-bottom: 0.45rem !important;
+}}
+[data-testid="stVerticalBlock"] > div:has(.theme-bar-anchor) + div [data-testid="stHorizontalBlock"] > div,
+[data-testid="stVerticalBlock"] > div:has(.theme-bar-anchor) + div[data-testid="stHorizontalBlock"] > div {{
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    width: auto !important;
+}}
+[data-testid="stVerticalBlock"] > div:has(.theme-bar-anchor) + div [data-testid="stHorizontalBlock"] button,
+[data-testid="stVerticalBlock"] > div:has(.theme-bar-anchor) + div[data-testid="stHorizontalBlock"] button {{
+    min-height: 34px !important;
+    padding: 4px 4px !important;
+    font-size: 12px !important;
+    border-radius: 10px !important;
+    white-space: nowrap !important;
+}}
+
+/* 已挂载洗澡状态提示芯片 */
+.armed-state-banner {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0.52rem 0.9rem;
+    border-radius: 12px;
+    background: var(--gold-soft);
+    border: 1px solid var(--gold-line);
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    margin-bottom: 0.35rem;
+}}
+
+/* ========== 剧情分流选项卡片 ========== */
+.branch-section-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin: 1.3rem 0 0.75rem 0;
+    padding-bottom: 0.45rem;
+    border-bottom: 1px solid var(--border-subtle);
+}}
+.branch-section-title {{
+    font-family: var(--font-serif);
+    font-size: 15.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--text-primary);
+}}
+.branch-section-sub {{
+    font-size: 12px;
+    color: var(--gold);
+    font-weight: 500;
+}}
+.branch-card {{
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 15px 15px 6px 6px;
+    padding: 0.9rem 1.05rem;
+    margin-bottom: 0.25rem;
+    box-shadow: var(--shadow-card);
+    min-height: 108px;
+}}
+.branch-card-top {{
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 0.45rem;
+}}
+.branch-key {{
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    border: 1px solid var(--border-strong);
+    color: var(--accent);
+    font-family: var(--font-display);
+    font-size: 14px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}}
+.branch-tag {{
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--gold);
+    background: var(--gold-soft);
+    padding: 2px 8px;
+    border-radius: 999px;
+}}
+.branch-action {{
+    font-family: var(--font-serif);
+    font-size: 14.5px;
+    line-height: 1.72;
+    color: var(--text-primary);
+    overflow-wrap: break-word;
+}}
+.branch-effect {{
+    margin-top: 0.45rem;
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-style: italic;
+    color: var(--text-muted);
+}}
+
+/* ========== 高定私密通行门禁卡片 ========== */
+.auth-vault-card {{
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 24px;
+    padding: 2.4rem 2rem 1.8rem 2rem;
+    margin: 2.5rem auto 1rem auto;
+    text-align: center;
+    box-shadow: var(--shadow-float);
+    position: relative;
+    overflow: hidden;
+}}
+.auth-vault-card::before {{
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: linear-gradient(90deg, transparent, var(--gold), var(--accent), var(--gold), transparent);
+}}
+.auth-seal {{
+    width: 58px;
+    height: 58px;
+    margin: 0 auto 1rem auto;
+    border-radius: 50%;
+    background: var(--primary-btn-bg);
+    color: var(--primary-btn-text);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-display);
+    font-size: 28px;
+    box-shadow: 0 10px 26px -8px var(--accent-glow);
+}}
+.auth-title {{
+    font-family: var(--font-serif);
+    font-size: 1.65rem;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    color: var(--text-primary);
+    margin-bottom: 0.35rem;
+}}
+.auth-subtitle {{
+    font-family: var(--font-display);
+    font-size: 12.5px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--gold);
+    margin-bottom: 0.65rem;
+}}
+.auth-hint {{
+    font-size: 13.5px;
+    color: var(--text-secondary);
+}}
+
+/* ========== 全局按钮 / 输入框 / 选择器 / 折叠面板 / 暗夜适配 ========== */
+button,
+[data-testid="stBaseButton-secondary"],
+[data-testid="stBaseButton-primary"],
+[data-testid="stFormSubmitButton"] button {{
+    font-family: var(--font-ui) !important;
+    border-radius: 12px !important;
+    transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1) !important;
+    touch-action: manipulation !important;
+}}
+
+[data-testid="stBaseButton-secondary"],
+[data-testid="stFormSubmitButton"] button {{
+    background: var(--btn-bg) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-subtle) !important;
+    box-shadow: 0 2px 8px -4px rgba(0, 0, 0, 0.08) !important;
+}}
+[data-testid="stBaseButton-secondary"]:hover,
+[data-testid="stFormSubmitButton"] button:hover {{
+    background: var(--btn-hover-bg) !important;
+    border-color: var(--border-strong) !important;
+    color: var(--accent) !important;
+}}
+
+[data-testid="stBaseButton-primary"] {{
+    background: var(--primary-btn-bg) !important;
+    color: var(--primary-btn-text) !important;
+    border: 1px solid transparent !important;
+    box-shadow: 0 8px 20px -8px var(--accent-glow) !important;
+}}
+[data-testid="stBaseButton-primary"] p,
+[data-testid="stBaseButton-primary"] span {{
+    color: var(--primary-btn-text) !important;
+}}
+[data-testid="stBaseButton-primary"]:hover {{
+    filter: brightness(1.07);
+    transform: translateY(-1px);
+}}
+
+/* 文本输入框 / 多行域 / 数字框 */
+input[type="text"],
+input[type="password"],
+input[type="email"],
+input[type="number"],
+input[type="search"],
+textarea {{
+    color: var(--text-primary) !important;
+    background-color: var(--input-bg) !important;
+    caret-color: var(--accent) !important;
+    font-family: var(--font-ui) !important;
+    font-size: 14.5px !important;
+}}
+
+[data-baseweb="input"],
+[data-baseweb="textarea"],
+[data-baseweb="base-input"] {{
+    background-color: var(--input-bg) !important;
+    border: 1px solid var(--input-border) !important;
+    border-radius: 11px !important;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+}}
+[data-baseweb="input"]:focus-within,
+[data-baseweb="textarea"]:focus-within,
+[data-baseweb="base-input"]:focus-within {{
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 3px var(--accent-soft) !important;
+}}
+
+/* Selectbox & BaseWeb Dropdown Popover (含暗夜模式完整适配) */
+[data-baseweb="select"] > div {{
+    background-color: var(--input-bg) !important;
+    border: 1px solid var(--input-border) !important;
+    border-radius: 11px !important;
+    color: var(--text-primary) !important;
+}}
+[data-baseweb="select"] span,
+[data-baseweb="select"] div,
+[data-baseweb="select"] svg {{
+    color: var(--text-primary) !important;
+    fill: var(--text-secondary) !important;
+}}
+[data-baseweb="popover"],
+[data-baseweb="popover"] > div,
+[role="listbox"],
+ul[data-baseweb="menu"] {{
+    background-color: var(--popover-bg) !important;
+    color: var(--text-primary) !important;
+    border-color: var(--border-subtle) !important;
+    border-radius: 12px !important;
+    box-shadow: var(--shadow-float) !important;
+}}
+[role="option"] {{
+    background-color: transparent !important;
+    color: var(--text-primary) !important;
+    font-family: var(--font-ui) !important;
+}}
+[role="option"]:hover,
+[role="option"][aria-selected="true"] {{
+    background-color: var(--accent-soft) !important;
+    color: var(--accent) !important;
+}}
+
+/* Expander 折叠面板 */
+[data-testid="stExpander"] {{
+    background: var(--bg-surface) !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: 14px !important;
+    overflow: hidden !important;
+    box-shadow: 0 4px 16px -12px rgba(0, 0, 0, 0.10) !important;
+}}
+[data-testid="stExpander"] summary,
+[data-testid="stExpander"] summary p {{
+    color: var(--text-primary) !important;
+    font-family: var(--font-ui) !important;
+    font-size: 13.5px !important;
+    font-weight: 500 !important;
+}}
+[data-testid="stExpander"] summary:hover p {{
+    color: var(--accent) !important;
+}}
+
+/* 文件上传组件与数字调节按钮 */
+[data-testid="stFileUploaderDropzone"] {{
+    background: var(--bg-surface-muted) !important;
+    border: 1px dashed var(--border-strong) !important;
+    border-radius: 12px !important;
+    color: var(--text-secondary) !important;
+}}
+[data-testid="stNumberInput"] button {{
+    background: var(--bg-surface-muted) !important;
+    color: var(--text-primary) !important;
+    border-color: var(--border-subtle) !important;
+}}
+
+/* Alert / Toast / Caption / Widget Labels */
+[data-testid="stWidgetLabel"],
+[data-testid="stWidgetLabel"] p {{
+    color: var(--text-secondary) !important;
+    font-size: 13px !important;
+    font-weight: 500 !important;
+}}
+[data-testid="stAlert"] {{
+    border-radius: 13px !important;
+    border: 1px solid var(--border-subtle) !important;
+    background: var(--bg-surface) !important;
+    color: var(--text-primary) !important;
+    font-size: 13.5px !important;
+}}
+[data-testid="stToast"] {{
+    background: var(--popover-bg) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--gold-line) !important;
+    border-radius: 14px !important;
+    box-shadow: var(--shadow-float) !important;
+}}
+::placeholder {{
+    color: var(--text-muted) !important;
+}}
+
+/* 代码块与审计 JSON */
+pre, code {{
+    font-family: var(--font-mono) !important;
+    background: var(--bg-surface-muted) !important;
+    color: var(--text-primary) !important;
+    border-radius: 8px !important;
+}}
+
+/* ========== 底部悬浮聊天输入框：与 860px 书卷列精准对齐 ========== */
+[data-testid="stBottom"],
+[data-testid="stBottom"] > div,
+[data-testid="stBottomBlockContainer"] {{
+    background: transparent !important;
+}}
+[data-testid="stBottom"] {{
+    background: linear-gradient(to top, var(--bg-canvas-solid) 72%, var(--bg-canvas-fade) 100%) !important;
+    padding-top: 0.7rem !important;
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)) !important;
+}}
+[data-testid="stBottomBlockContainer"] {{
+    max-width: 860px !important;
+    margin: 0 auto !important;
+    padding: 0 2rem !important;
+}}
+[data-testid="stChatInput"] {{
+    background: transparent !important;
+    border: none !important;
+}}
+[data-testid="stChatInput"] > div {{
+    background: var(--input-bg) !important;
+    border: 1.5px solid var(--input-border) !important;
+    border-radius: 20px !important;
+    box-shadow: var(--shadow-float) !important;
+    padding: 4px 6px 4px 12px !important;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+}}
+[data-testid="stChatInput"] > div:focus-within {{
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-float) !important;
+}}
+[data-testid="stChatInput"] textarea {{
+    background: transparent !important;
+    border: none !important;
+    color: var(--text-primary) !important;
+    font-family: var(--font-ui) !important;
+    font-size: 15.5px !important;
+    line-height: 1.55 !important;
+}}
+[data-testid="stChatInputSubmitButton"] {{
+    background: var(--primary-btn-bg) !important;
+    color: var(--primary-btn-text) !important;
+    border-radius: 14px !important;
+    border: none !important;
+}}
+[data-testid="stChatInputSubmitButton"] svg {{
+    fill: var(--primary-btn-text) !important;
+    color: var(--primary-btn-text) !important;
+}}
+
+/* 精致细滚动条 */
+::-webkit-scrollbar {{
+    width: 7px;
+    height: 7px;
+}}
+::-webkit-scrollbar-track {{
+    background: transparent;
+}}
+::-webkit-scrollbar-thumb {{
+    background: var(--border-subtle);
+    border-radius: 999px;
+}}
+::-webkit-scrollbar-thumb:hover {{
+    background: var(--accent-glow);
+}}
+
+/* ========== 📱 手机端网页专属深度适配 (<= 768px) ========== */
+@media (max-width: 768px) {{
+    html {{
+        -webkit-text-size-adjust: 100% !important;
+        text-size-adjust: 100% !important;
+    }}
+    * {{
+        -webkit-tap-highlight-color: transparent !important;
+    }}
+
+    /* 释放全屏宽度，顶部留出安全距离确保左上角侧栏按钮永不遮挡剧场名片 */
+    [data-testid="stMainBlockContainer"],
+    .main .block-container {{
+        max-width: 100% !important;
+        padding: 2.35rem 0.68rem 1.2rem 0.68rem !important;
+    }}
+    [data-testid="stBottomBlockContainer"] {{
+        max-width: 100% !important;
+        padding: 0 0.68rem !important;
+    }}
+
+    /* 顶部剧场名片紧凑优雅 */
+    .stage-masthead {{
+        border-radius: 16px;
+        padding: 0.78rem 0.9rem;
+        margin: 0 0 0.6rem 0;
+    }}
+    .masthead-left {{
+        gap: 0.7rem;
+    }}
+    .masthead-title {{
+        font-size: 1.12rem;
+    }}
+    .masthead-eyebrow {{
+        font-size: 10px;
+        letter-spacing: 0.12em;
+    }}
+    .masthead-chips {{
+        gap: 4px;
+        margin-top: 5px;
+    }}
+    .meta-chip {{
+        font-size: 10.5px;
+        padding: 2px 7px;
+    }}
+
+    /* 手机端时空锚点更精巧 */
+    details.scene-accordion {{
+        border-radius: 13px;
+        margin-bottom: 0.7rem;
+    }}
+    details.scene-accordion summary {{
+        padding: 0.58rem 0.82rem;
+    }}
+    .scene-grid {{
+        grid-template-columns: 1fr;
+        gap: 0.45rem;
+    }}
+
+    /* 手机端阅读面积最大化：隐藏外侧占位头像，启用卡片内置精致小头像 */
+    [data-testid="stChatMessage"] {{
+        gap: 0 !important;
+        padding: 0.2rem 0 !important;
+    }}
+    [data-testid="stChatMessage"] [data-testid*="Avatar"],
+    [data-testid="stChatMessage"] > div:has(+ [data-testid="stChatMessageContent"]) {{
+        display: none !important;
+    }}
+    .folio-mini-avatar {{
+        display: inline-flex !important;
+    }}
+
+    /* 书卷卡边缘贴合、字体清爽不挤 */
+    [data-testid="stChatMessage"]:has(.chat-role-assistant) {{
+        border-radius: 15px !important;
+        padding: 0.95rem 0.98rem 1.05rem 0.98rem !important;
+        border-left-width: 3px !important;
+        margin-top: 0.4rem !important;
+    }}
+    [data-testid="stChatMessage"]:has(.chat-role-user) {{
+        border-radius: 14px !important;
+        padding: 0.78rem 0.92rem !important;
+        margin-left: 1.1rem !important;
+        margin-top: 0.5rem !important;
+    }}
+    .folio-speaker-bar {{
+        padding-bottom: 0.5rem;
+        margin-bottom: 0.72rem;
+    }}
+
+    .story-prose,
+    .story-prose p.story-para {{
+        font-size: var(--prose-size-mobile) !important;
+        line-height: 1.86 !important;
+        letter-spacing: 0.025em !important;
+    }}
+    .inner-monologue-card {{
+        padding: 0.78rem 0.9rem;
+        margin-bottom: 0.9rem;
+    }}
+    .inner-monologue-body {{
+        font-size: calc(var(--prose-size-mobile) - 0.8px);
+        line-height: 1.8;
+    }}
+
+    /* 遥测面板单列堆叠 */
+    .telemetry-card {{
+        padding: 0.8rem 0.85rem;
+    }}
+    .telemetry-grid {{
+        grid-template-columns: 1fr;
+        gap: 0.45rem;
+    }}
+
+    /* 手机端消息微操作条强制水平同行，隐藏占位空列，右对齐紧凑胶囊 */
+    [data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div [data-testid="stHorizontalBlock"],
+    [data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div[data-testid="stHorizontalBlock"] {{
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        justify-content: flex-end !important;
+        opacity: 0.92 !important;
+        margin-top: -0.22rem !important;
+        margin-bottom: 0.48rem !important;
+        gap: 0.4rem !important;
+    }}
+    [data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div [data-testid="stHorizontalBlock"] > div:first-child:not(:has(button)),
+    [data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div[data-testid="stHorizontalBlock"] > div:first-child:not(:has(button)) {{
+        display: none !important;
+    }}
+    [data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div [data-testid="stHorizontalBlock"] > div,
+    [data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div[data-testid="stHorizontalBlock"] > div {{
+        flex: 0 0 auto !important;
+        width: auto !important;
+        min-width: 78px !important;
+    }}
+    [data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div [data-testid="stHorizontalBlock"] button,
+    [data-testid="stVerticalBlock"] > div:has(.msg-bar-anchor) + div[data-testid="stHorizontalBlock"] button {{
+        min-height: 34px !important;
+        height: 34px !important;
+        font-size: 12.5px !important;
+        padding: 4px 12px !important;
+    }}
+
+    /* 手机端底部 3 胶囊动作栏保持水平且触控舒适 */
+    [data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div [data-testid="stHorizontalBlock"],
+    [data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div[data-testid="stHorizontalBlock"] {{
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        padding: 0.32rem !important;
+        gap: 0.35rem !important;
+        border-radius: 14px !important;
+    }}
+    [data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div [data-testid="stHorizontalBlock"] > div,
+    [data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div[data-testid="stHorizontalBlock"] > div {{
+        flex: 1 1 0 !important;
+        min-width: 0 !important;
+        width: auto !important;
+    }}
+    [data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div [data-testid="stHorizontalBlock"] button,
+    [data-testid="stVerticalBlock"] > div:has(.quick-dock-anchor) + div[data-testid="stHorizontalBlock"] button {{
+        min-height: 40px !important;
+        font-size: 13px !important;
+        padding: 6px 4px !important;
+    }}
+
+    /* 防止 iOS 聚焦输入框自动缩放 (>= 16px) */
+    input[type="text"],
+    input[type="password"],
+    input[type="search"],
+    input[type="number"],
+    textarea,
+    [data-testid="stChatInput"] textarea {{
+        font-size: 16px !important;
+    }}
+
+    [data-testid="stChatInput"] > div {{
+        border-radius: 18px !important;
+    }}
+
+    /* 手机端侧边栏抽屉：仅展开时应用宽幅，收起时彻底移出视口零残留 */
+    section[data-testid="stSidebar"][aria-expanded="true"] {{
+        width: min(88vw, 372px) !important;
+        min-width: min(88vw, 372px) !important;
+        max-width: 88vw !important;
+    }}
+    section[data-testid="stSidebar"][aria-expanded="false"] {{
+        width: 0 !important;
+        min-width: 0 !important;
+        max-width: 0 !important;
+        transform: translateX(-108%) !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+    }}
+
+    .empty-stage-card {{
+        padding: 1.8rem 1.1rem;
+        border-radius: 18px;
+    }}
+    .auth-vault-card {{
+        padding: 1.8rem 1.25rem 1.4rem 1.25rem;
+        margin-top: 1.2rem;
+    }}
+}}
+"""
+    # 压缩去除空行与行首缩进，彻底杜绝任何 Streamlit 版本把 <style> 误解析为 Markdown 代码块
+    compact_css = "\n".join(line.strip() for line in css_rules.splitlines() if line.strip())
+    payload_html = f'<div class="atelier-style-host">{fonts_html}<style>{compact_css}</style></div>'
+    if hasattr(st, "html"):
+        st.html(payload_html)
+    else:
+        st.markdown(fonts_html, unsafe_allow_html=True)
+        st.markdown(f"<style>{compact_css}</style>", unsafe_allow_html=True)
+
+
+def _avatar_initial(name: str) -> str:
+    clean = str(name or "✦").strip()
+    if not clean:
+        return "✦"
+    if "-" in clean:
+        tail = clean.split("-")[-1].strip()
+        if tail:
+            return tail[0]
+    return clean[0]
+
+
+def render_avatar_medallion_html(name: str, avatar_b64: str = "", size: int = 50) -> str:
+    """渲染带香槟金微环的高定圆形角色徽章（支持自定义头像或首字印章）。"""
+    safe_name = html.escape(str(name or ""))
+    if avatar_b64:
+        inner = f'<img src="data:image/png;base64,{avatar_b64}" alt="{safe_name}" />'
+    else:
+        initial = html.escape(_avatar_initial(name))
+        font_px = max(14, int(size * 0.42))
+        inner = f'<span style="font-size:{font_px}px;">{initial}</span>'
+    return (
+        f'<div class="avatar-medallion" style="width:{size}px;height:{size}px;">'
+        f'<div class="avatar-medallion-inner">{inner}</div>'
+        f'</div>'
+    )
+
+
+def resolve_assistant_avatar(role_data_map, is_group, current_role_data=None, agent_name=None):
+    """统一解析 AI 消息头像（同时用于历史回放与流式实时吐字）。"""
+    avatar_b64 = ""
+    if not is_group and current_role_data:
+        avatar_b64 = current_role_data.get("avatar", "") or ""
+    elif is_group and agent_name and agent_name in role_data_map:
+        avatar_b64 = role_data_map[agent_name].get("avatar", "") or ""
+    return f"data:image/png;base64,{avatar_b64}" if avatar_b64 else "🌹"
+
+
+def render_folio_speaker_bar(speaker_name: str, avatar_b64: str = "", subtitle: str = ""):
+    """渲染书卷卡片顶部的精致角色名牌（手机端内嵌微型圆形肖像，释放正文宽度）。"""
+    safe_name = html.escape(str(speaker_name or "角色"))
+    if avatar_b64:
+        mini = f'<span class="folio-mini-avatar"><img src="data:image/png;base64,{avatar_b64}" alt="{safe_name}" /></span>'
+    else:
+        mini = f'<span class="folio-mini-avatar">{html.escape(_avatar_initial(speaker_name))}</span>'
+    tag_html = f'<span class="folio-speaker-tag">{html.escape(subtitle)}</span>' if subtitle else '<span class="folio-speaker-tag">✦ FOLIO</span>'
+    return (
+        f'<div class="chat-role-marker chat-role-assistant"></div>'
+        f'<div class="folio-speaker-bar">'
+        f'<div class="folio-speaker-left">{mini}<span class="folio-speaker-name">{safe_name}</span></div>'
+        f'{tag_html}'
+        f'</div>'
+    )
+
+
+def render_user_cue_html(content: str, is_group: bool = False, group_name: str = "") -> str:
+    """渲染玩家发言卡（自动剥离群聊系统包装前缀，仅作视觉净化不修改存档原文）。"""
+    display_text = str(content or "").strip()
+    if is_group and group_name:
+        display_text = re.sub(
+            r'^（玩家\s*——\s*也就是你私下互动的那个人，在群聊【[^】]+】里发了一条消息）[：:]\s*',
+            '',
+            display_text,
+        ).strip()
+    cue_label = f"玩家 · 群聊发言" if is_group else "玩家 · 行动"
+    formatted = novel_text_formatter(display_text, is_user=True)
+    return (
+        f'<div class="chat-role-marker chat-role-user"></div>'
+        f'<div class="user-cue-bar"><span class="user-cue-dot"></span><span>{cue_label}</span></div>'
+        f'{formatted}'
+    )
+
+
+def render_stage_masthead(
+    title: str,
+    is_group: bool,
+    avatar_b64: str = "",
+    group_members=None,
+    roles_db=None,
+    style_label: str = "",
+    ctx_pct=None,
+    director_active: bool = False,
+    msg_count: int = 0,
+):
+    """渲染主舞台顶部的文学剧场名片卡（自适应桌面与手机）。"""
+    safe_title = html.escape(str(title or ""))
+    if is_group:
+        eyebrow = "✦ ENSEMBLE SALON · 多幕群戏同台"
+        members = group_members or []
+        roles_dict = roles_db or {}
+        medallions = "".join(
+            render_avatar_medallion_html(
+                m,
+                (roles_dict.get(m) or {}).get("avatar", ""),
+                size=42,
+            )
+            for m in members[:4]
+        )
+        left_avatar = f'<div class="group-medallion-stack">{medallions}</div>'
+    else:
+        eyebrow = "✦ PRIVATE ATELIER · 私密剧场"
+        left_avatar = render_avatar_medallion_html(title, avatar_b64, size=50)
+
+    chips = []
+    if style_label:
+        short_style = style_label if len(style_label) <= 14 else style_label[:13] + "…"
+        chips.append(
+            f'<span class="meta-chip accent"><span class="meta-chip-dot"></span>笔触 · {html.escape(short_style)}</span>'
+        )
+    if is_group:
+        m_cnt = len(group_members or [])
+        chips.append(f'<span class="meta-chip gold">{m_cnt} 位角色在场</span>')
+    else:
+        if ctx_pct is not None:
+            chips.append(f'<span class="meta-chip">记忆水位 {ctx_pct:.1f}%</span>')
+        if director_active:
+            chips.append('<span class="meta-chip gold">🎬 导演执导中</span>')
+    if msg_count > 0:
+        chips.append(f'<span class="meta-chip">共 {msg_count} 幕记录</span>')
+
+    chips_html = "".join(chips)
+    masthead_html = (
+        f'<div class="stage-masthead">'
+        f'<div class="masthead-left">'
+        f'{left_avatar}'
+        f'<div class="masthead-info">'
+        f'<div class="masthead-eyebrow">{eyebrow}</div>'
+        f'<div class="masthead-title">{safe_title}</div>'
+        f'<div class="masthead-chips">{chips_html}</div>'
+        f'</div>'
+        f'</div>'
+        f'</div>'
+    )
+    st.markdown(masthead_html, unsafe_allow_html=True)
+
+
+def render_scene_anchor_card(bg_story: str):
+    """渲染瞬时可折叠的时空锚点卡片，智能识别「时间/地点/氛围/着装」并呈现精美微格。"""
+    raw = str(bg_story or "").strip()
+    if not raw:
+        return
+
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    kv_items = []
+    extra_lines = []
+    for ln in lines:
+        m = re.match(r'^(时间|剧情时间|地点|微观地点|氛围|环境|着装|角色着装|场景)[：:]\s*(.+)$', ln)
+        if m:
+            kv_items.append((m.group(1), m.group(2).strip()))
+        else:
+            extra_lines.append(ln)
+
+    preview_source = " · ".join(v for _, v in kv_items[:2]) if kv_items else " ".join(lines)
+    preview_text = preview_source if len(preview_source) <= 58 else preview_source[:57] + "…"
+    default_open = " open" if len(raw) <= 135 else ""
+
+    if kv_items:
+        cards = "".join(
+            f'<div class="scene-kv"><div class="scene-k">{html.escape(k)}</div>'
+            f'<div class="scene-v">{html.escape(v)}</div></div>'
+            for k, v in kv_items
+        )
+        extra_html = (
+            f'<div class="scene-raw-prose">{html.escape(chr(10).join(extra_lines))}</div>'
+            if extra_lines else ""
+        )
+        body_inner = f'<div class="scene-grid">{cards}</div>{extra_html}'
+    else:
+        body_inner = f'<div class="scene-raw-prose">{html.escape(raw)}</div>'
+
+    card_html = (
+        f'<details class="scene-accordion"{default_open}>'
+        f'<summary>'
+        f'<div class="scene-summary-left">'
+        f'<span class="scene-badge">✦ 时空锚点</span>'
+        f'<span class="scene-preview-text">{html.escape(preview_text)}</span>'
+        f'</div>'
+        f'<span class="scene-chevron">▾</span>'
+        f'</summary>'
+        f'<div class="scene-body">{body_inner}</div>'
+        f'</details>'
+    )
+    st.markdown(card_html, unsafe_allow_html=True)
+
+
+def render_empty_stage_card(title: str, is_group: bool = False):
+    """空会话时的剧场开帷欢迎卡。"""
+    safe_title = html.escape(str(title or ""))
+    if is_group:
+        desc = f"群戏房间「{safe_title}」已就位。在左侧可随时点名控制发言阵容，落笔发送你的第一句开场，幕布即刻拉开。"
+    else:
+        desc = f"与「{safe_title}」的专属书卷尚未落墨。写下你的第一句台词或动作，唤醒此刻的剧情。"
+    card_html = (
+        f'<div class="empty-stage-card">'
+        f'<div class="empty-stage-ornament">✦ · ✦</div>'
+        f'<div class="empty-stage-title">帷幕轻启 · 静候落笔</div>'
+        f'<div class="empty-stage-desc">{desc}</div>'
+        f'<div class="empty-stage-tips">'
+        f'<span class="meta-chip">支持手机端与电脑端自适应阅读</span>'
+        f'<span class="meta-chip gold">输入 /compact 可归档长线记忆</span>'
+        f'<span class="meta-chip">左侧栏可切换三套高定主题</span>'
+        f'</div>'
+        f'</div>'
+    )
+    st.markdown(card_html, unsafe_allow_html=True)
+
+
+# 🔒 线上全盘拦截密码锁（注入高定主题后渲染精致通行卡片）
+_app_pwd_section = safe_get_secret("app_password", None, None)
+if _app_pwd_section and "password" in _app_pwd_section:
+    correct_password = _app_pwd_section["password"]
 
     if "logged_in" not in st.session_state:
         st.session_state.logged_in = False
 
     if not st.session_state.logged_in:
-        st.title("🛡️ 个人专属私有沙盒")
-        input_pwd = st.text_input("请输入访问密码：", type="password")
-        if st.button("验证登录"):
-            if input_pwd == correct_password:
-                st.session_state.logged_in = True
-                st.success("密码正确，正在进入并载入云端专属进度...")
-                st.rerun()
-            else:
-                st.error("密码错误，拒绝访问！")
+        inject_atelier_styles(
+            st.session_state.get("ui_theme", "ivory"),
+            st.session_state.get("ui_font_scale", "standard"),
+        )
+        _, col_vault, _ = st.columns([1, 1.45, 1])
+        with col_vault:
+            st.markdown(
+                '<div class="auth-vault-card">'
+                '<div class="auth-seal">✦</div>'
+                '<div class="auth-title">私语剧场</div>'
+                '<div class="auth-subtitle">PRIVATE LITERARY ATELIER</div>'
+                '<div class="auth-hint">此为个人专属私有沙盒，请输入通行密钥以载入云端进度。</div>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+            input_pwd = st.text_input("通行密钥", type="password", placeholder="请输入访问密码…", label_visibility="collapsed")
+            if st.button("✦ 验证通行并进入剧场", type="primary", use_container_width=True):
+                if input_pwd == correct_password:
+                    st.session_state.logged_in = True
+                    st.success("通行已确认，正在为您拉开帷幕…")
+                    st.rerun()
+                else:
+                    st.error("密钥不匹配，请重新确认。")
         st.stop()
 
-# ==========================================
-# 🎨 极致前端美化：注入全局高级小说气泡与古典宋体样式
-# ==========================================
-st.markdown("""
-<style>
-    /* ========== 全局基底：温暖的纸张气息 + 呼吸感 ========== */
-    html, body, [data-testid="stAppViewContainer"], .stMarkdown {
-        font-family: "Noto Serif SC", "Songti SC", "Songti", "华文宋体", serif !important;
-        font-size: 18px !important;
-        line-height: 1.9 !important;
-        letter-spacing: 0.05em !important;
-        color: #2c2c2c !important;
-        background: linear-gradient(175deg, #fdfaf6 0%, #f7f2e9 50%, #fefcf9 100%) !important;
-        background-attachment: fixed !important;
-        transition: all 0.3s ease !important;
-    }
 
-    /* 侧边栏保持现代无衬线 */
-    [data-testid="stSidebar"] {
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-        font-size: 15px !important;
-        background: rgba(255,255,255,0.6) !important;
-        backdrop-filter: blur(12px) !important;
-    }
-
-    /* ========== 标题层级艺术 ========== */
-    h1, h2, h3 {
-        font-family: "Noto Serif SC", serif !important;
-        font-weight: 700 !important;
-        letter-spacing: 0.1em !important;
-        margin-top: 2rem !important;
-        margin-bottom: 1.2rem !important;
-        position: relative !important;
-    }
-    h1 {
-        font-size: 2.4rem !important;
-        color: #ff4d6d !important;
-        border-bottom: 2px solid rgba(255,77,109,0.15) !important;
-        padding-bottom: 0.4em !important;
-    }
-    h2 {
-        font-size: 1.8rem !important;
-        color: #3a3a3a !important;
-    }
-    h3 {
-        font-size: 1.4rem !important;
-        color: #5a5a5a !important;
-    }
-
-    /* ========== 内心独白专属：淡入淡出梦境盒 ========== */
-    .thought-block, i span[style*="color:#888888"] {
-        display: block !important;
-        background: linear-gradient(135deg, rgba(180,160,200,0.08) 0%, rgba(255,240,255,0.15) 100%);
-        border-left: 4px solid rgba(180,120,200,0.5) !important;
-        padding: 16px 20px !important;
-        margin: 1.5rem 0 !important;
-        border-radius: 0 10px 10px 0 !important;
-        font-style: italic !important;
-        color: #5e4b6b !important;
-        box-shadow: 0 4px 14px rgba(100,50,130,0.04) !important;
-        animation: fadeInThought 0.6s ease-out !important;
-    }
-    @keyframes fadeInThought {
-        from { opacity: 0; transform: translateY(10px); }
-        to { opacity: 1; transform: translateY(0); }
-    }
-
-    /* ========== 聊天气泡重塑：悬浮呼吸感 ========== */
-    [data-testid="stChatMessage"] {
-        background: transparent !important;
-        border: none !important;
-        padding: 1rem 0 !important;
-        transition: transform 0.25s ease, box-shadow 0.25s ease !important;
-    }
-    [data-testid="stChatMessage"]:hover {
-        transform: translateY(-2px) !important;
-    }
-
-    /* 用户气泡 */
-    [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatar"] img[src*="user"]),
-    [data-testid="stChatMessage"]:has([style*="😎"]) {
-        background: rgba(235, 235, 242, 0.55) !important;
-        backdrop-filter: blur(6px) !important;
-        border-radius: 14px !important;
-        padding: 1.3rem 1.5rem !important;
-        border-left: 5px solid #6c757d !important;
-        margin-bottom: 1.2rem !important;
-        box-shadow: 0 6px 18px rgba(0,0,0,0.03) !important;
-    }
-
-    /* AI 气泡 */
-    [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatar"] img[src*="assistant"]),
-    [data-testid="stChatMessage"]:has([style*="💋"]) {
-        background: rgba(255, 240, 242, 0.7) !important;
-        backdrop-filter: blur(6px) !important;
-        border-radius: 14px !important;
-        padding: 1.3rem 1.5rem !important;
-        border-left: 5px solid #ff4d6d !important;
-        margin-bottom: 1.2rem !important;
-        box-shadow: 0 8px 24px rgba(255, 77, 109, 0.08) !important;
-    }
-
-    /* ========== 特殊状态块增强 ========== */
-    .role-status-block {
-        background: linear-gradient(135deg, rgba(255,77,109,0.04) 0%, rgba(250,240,245,0.6) 100%) !important;
-        border: 1px dashed rgba(255, 77, 109, 0.35) !important;
-        border-radius: 10px !important;
-        padding: 18px 22px !important;
-        margin-top: 2rem !important;
-        font-size: 17px !important;
-        box-shadow: 0 4px 12px rgba(255,77,109,0.04) !important;
-        transition: box-shadow 0.3s !important;
-    }
-    .role-status-block:hover {
-        box-shadow: 0 8px 24px rgba(255,77,109,0.1) !important;
-    }
-    .role-status-name {
-        font-weight: 900 !important;
-        color: #ff4d6d !important;
-        margin-bottom: 12px !important;
-        border-bottom: 1px solid rgba(255, 77, 109, 0.15) !important;
-        padding-bottom: 6px !important;
-        font-size: 1.2rem !important;
-    }
-    .role-status-row {
-        font-weight: bold !important;
-        color: #333333 !important;
-        margin-bottom: 6px !important;
-        display: block !important;
-    }
-    .role-status-label {
-        color: #ff4d6d !important;
-        font-weight: 900 !important;
-    }
-
-    /* ========== 代码块诗意化 ========== */
-    pre, code {
-        font-family: "JetBrains Mono", "Fira Code", monospace !important;
-        background: rgba(45, 45, 45, 0.04) !important;
-        border-radius: 8px !important;
-        padding: 2px 8px !important;
-    }
-    pre {
-        padding: 18px !important;
-        overflow-x: auto !important;
-        border-left: 4px solid #ff4d6d !important;
-        background: rgba(30,30,30,0.03) !important;
-    }
-
-    /* ========== 滚动条优雅 ========== */
-    ::-webkit-scrollbar {
-        width: 8px;
-        height: 8px;
-    }
-    ::-webkit-scrollbar-track {
-        background: rgba(0,0,0,0.02);
-        border-radius: 4px;
-    }
-    ::-webkit-scrollbar-thumb {
-        background: rgba(255,77,109,0.2);
-        border-radius: 4px;
-    }
-    ::-webkit-scrollbar-thumb:hover {
-        background: rgba(255,77,109,0.45);
-    }
-
-    /* ========== 🎯 核心修复：输入框文字清晰化 ========== */
-    /* 覆盖所有文本输入框、聊天输入框、搜索框等 */
-    input[type="text"],
-    input[type="password"],
-    input[type="email"],
-    input[type="number"],
-    input[type="search"],
-    textarea,
-    [data-baseweb="input"],
-    [data-baseweb="textarea"],
-    [data-testid="stChatInput"] textarea,
-    [data-testid="stChatInput"] input {
-        color: #2c2c2c !important;            /* 深灰色文字，与整体风格一致 */
-        background-color: #ffffff !important; /* 纯白背景，杜绝半透明导致的对比度下降 */
-        border: 1px solid #d1d1d1 !important;
-        border-radius: 8px !important;
-        padding: 10px 14px !important;
-        font-size: 16px !important;
-        outline: none !important;
-        transition: border 0.3s, box-shadow 0.3s !important;
-    }
-
-    /* 输入框获得焦点时，用粉红高亮，温柔又清晰 */
-    input:focus,
-    textarea:focus {
-        border-color: #ff4d6d !important;
-        box-shadow: 0 0 0 3px rgba(255, 77, 109, 0.15) !important;
-    }
-
-    /* placeholder 占位提示文字的颜色和风格 */
-    ::placeholder {
-        color: #a0a0a0 !important;
-        font-style: italic !important;
-        font-size: 15px !important;
-    }
-
-    /* ========== 内容防横向溢出（长串词安全换行） ========== */
-    [data-testid="stChatMessage"] p,
-    .stMarkdown p,
-    .stMarkdown li {
-        overflow-wrap: break-word !important;
-        word-break: break-word !important;
-    }
-    [data-testid="stChatMessage"] img,
-    .stMarkdown img {
-        max-width: 100% !important;
-        height: auto !important;
-    }
-
-    /* ========== 📱 手机端专属深度优化 ========== */
-    @media (max-width: 768px) {
-        /* 1. 全局排版：更小、更紧凑，禁止 iOS 自动放大文字 */
-        html {
-            -webkit-text-size-adjust: 100% !important;
-            text-size-adjust: 100% !important;
-        }
-        html, body, [data-testid="stAppViewContainer"], .stMarkdown {
-            font-size: 16px !important;
-            line-height: 1.7 !important;
-            letter-spacing: 0.02em !important;
-        }
-
-        /* 2. 标题层级缩放，避免长标题挤压聊天首屏 */
-        h1 {
-            font-size: 1.25rem !important;
-            margin-top: 0.8rem !important;
-            margin-bottom: 0.7rem !important;
-            padding-bottom: 0.3em !important;
-            letter-spacing: 0.02em !important;
-        }
-        h2 {
-            font-size: 1.16rem !important;
-            margin-top: 1.1rem !important;
-            margin-bottom: 0.7rem !important;
-        }
-        h3 {
-            font-size: 1.02rem !important;
-            margin-top: 0.9rem !important;
-            margin-bottom: 0.6rem !important;
-        }
-
-        /* 3. 主内容区：收回两侧留白，释放每一寸横向空间 */
-        [data-testid="stMainBlockContainer"], .block-container {
-            padding: 0.9rem 0.75rem 1.1rem 0.75rem !important;
-            max-width: 100% !important;
-        }
-
-        /* 4. 聊天气泡：贴边紧凑，去掉桌面端的悬停位移 */
-        [data-testid="stChatMessage"] {
-            padding: 0.35rem 0 !important;
-            transform: none !important;
-        }
-        [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatar"] img[src*="user"]),
-        [data-testid="stChatMessage"]:has([style*="😎"]),
-        [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatar"] img[src*="assistant"]),
-        [data-testid="stChatMessage"]:has([style*="💋"]) {
-            padding: 0.75rem 0.85rem !important;
-            margin-bottom: 0.7rem !important;
-            border-radius: 12px !important;
-        }
-        [data-testid="stChatMessage"]:hover {
-            transform: none !important;
-            box-shadow: none !important;
-        }
-
-        /* 5. 头像缩小，给正文让出宽度 */
-        [data-testid="stChatMessageAvatar"] {
-            width: 36px !important;
-            height: 36px !important;
-            min-width: 36px !important;
-            font-size: 18px !important;
-            line-height: 36px !important;
-            border-radius: 50% !important;
-        }
-        [data-testid="stChatMessageAvatar"] span,
-        [data-testid="stChatMessageAvatar"] p {
-            font-size: 18px !important;
-            line-height: 36px !important;
-        }
-
-        /* 6. 状态卡与提示框：更紧凑；长状态内部滚动，避免抢占聊天首屏 */
-        .role-status-block {
-            padding: 12px 14px !important;
-            margin-top: 1rem !important;
-            font-size: 14.5px !important;
-        }
-        .role-status-name {
-            font-size: 1rem !important;
-            margin-bottom: 8px !important;
-        }
-        [data-testid="stAlert"] {
-            max-height: 140px !important;
-            overflow-y: auto !important;
-            font-size: 14px !important;
-            padding: 10px 12px !important;
-        }
-
-        /* 7. 按钮：44px 触控高度、允许换行、消除点按延迟 */
-        button, [data-baseweb="button"] {
-            min-height: 44px !important;
-            white-space: normal !important;
-            font-size: 14px !important;
-            touch-action: manipulation !important;
-        }
-        [data-testid="stMain"] button {
-            font-size: 13.5px !important;
-        }
-
-        /* 8. 输入框：16px 字号防止 iOS 聚焦时页面自动放大 */
-        input[type="text"], input[type="password"], input[type="search"],
-        textarea, [data-baseweb="input"], [data-baseweb="textarea"],
-        [data-testid="stChatInput"] textarea {
-            font-size: 16px !important;
-            padding: 10px 12px !important;
-        }
-
-        /* 9. 底部输入区：刘海屏安全区适配 + 半透明遮罩背景 */
-        [data-testid="stChatInput"] {
-            padding: 0.5rem 0.5rem calc(0.5rem + env(safe-area-inset-bottom, 0px)) !important;
-        }
-        [data-testid="stBottom"] {
-            padding-bottom: env(safe-area-inset-bottom, 0px) !important;
-            background: linear-gradient(to top, #fdfaf6 70%, rgba(253, 250, 246, 0)) !important;
-        }
-
-        /* 10. 侧边栏抽屉：适配手机宽度、字号，双列控件纵向堆叠 */
-        [data-testid="stSidebar"] {
-            width: min(94vw, 430px) !important;
-            min-width: min(94vw, 430px) !important;
-            max-width: 94vw !important;
-            font-size: 14px !important;
-        }
-        [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] > div {
-            min-width: 100% !important;
-        }
-
-        /* 11. 防止整页横向溢出 */
-        html, body {
-            overflow-x: hidden !important;
-        }
-
-        /* 12. 去掉点击高亮，观感更接近原生 App */
-        * {
-            -webkit-tap-highlight-color: transparent !important;
-        }
-    }
-</style>
-""", unsafe_allow_html=True)
-
-import re
+def _decorate_chinese_dialogue(text: str) -> str:
+    """将完整成对中文双引号台词以轻微深墨强调，提升阅读层次感（不影响流式未闭合引号）。"""
+    return re.sub(
+        r'“([^”]+)”',
+        lambda m: f'<span class="story-dialogue">“{m.group(1)}”</span>',
+        text,
+    )
 
 
-import re
-
-def novel_text_formatter(raw_text: str) -> str:
+def novel_text_formatter(raw_text: str, is_user: bool = False) -> str:
     """
-    🎬 智能流式小说排版引擎 (安全保护 0️⃣ 幕心理输出并优雅渲染)
+    🎬 智能流式小说排版引擎 (高定出版物排版 + 0️⃣ 幕梦境独白卡优雅渲染)
     """
     if not raw_text:
         return raw_text
 
     raw_text = raw_text.strip()
+
+    if is_user:
+        paragraphs = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+        if not paragraphs:
+            return ""
+        p_html = "".join(f'<p class="user-para">{html.escape(p)}</p>' for p in paragraphs)
+        return f'<div class="user-prose">{p_html}</div>'
 
     if not raw_text.startswith("0️⃣"):
         raw_text = re.sub(
@@ -1247,7 +2998,7 @@ def novel_text_formatter(raw_text: str) -> str:
         ):
             raw_text = re.sub(r'^【.*?】[\s]*', '', raw_text).strip()
 
-    raw_text = raw_text.replace("——", "......")
+    raw_text = raw_text.replace("——", "……")
 
     # 1. 规范化基础文本
     clean_stream = re.sub(r'\n+', ' ', raw_text).strip()
@@ -1389,36 +3140,47 @@ def novel_text_formatter(raw_text: str) -> str:
         if seg_str:
             segments.append(seg_str)
 
-    # 3. 熔铸排版
-    processed_blocks = []
-    for seg in segments:
+    # 3. 熔铸高定出版物 HTML 排版
+    html_blocks = []
+    idx = 0
+    total_segs = len(segments)
+    while idx < total_segs:
+        seg = segments[idx]
         if not seg:
+            idx += 1
+            continue
+        if seg == "0️⃣":
+            thought_body = ""
+            if idx + 1 < total_segs and segments[idx + 1] not in target_markers:
+                thought_body = html.escape(segments[idx + 1])
+                idx += 2
+            else:
+                thought_body = "…"
+                idx += 1
+            html_blocks.append(
+                f'<div class="inner-monologue-card">'
+                f'<div class="inner-monologue-header"><span>✦</span><span>角色心声 · INNER MONOLOGUE</span></div>'
+                f'<div class="inner-monologue-body">{thought_body}</div>'
+                f'</div>'
+            )
             continue
         if seg in target_markers:
-            if seg == "0️⃣":
-                processed_blocks.append(f"\n\n💡 <b>【角色心声独白】</b>\n")
-            else:
-                processed_blocks.append(f"\n\n{seg}")
-        else:
-            # 括号段、引号段与其他段落统一使用相同的首行缩进
-            indent = "&emsp;&emsp;"
-            if processed_blocks and "💡 <b>【角色心声独白】</b>" in processed_blocks[-1]:
-                processed_blocks.append(
-                    f"{indent}<i><span style='color:#888888;'>{seg}</span></i>"
-                )
-            else:
-                processed_blocks.append(f"{indent}{seg}")
+            idx += 1
+            continue
 
-    # 4. 输出净化
-    final_output = "\n\n".join(processed_blocks)
-    final_output = re.sub(r'\n{3,}', '\n\n', final_output).strip()
+        escaped = html.escape(seg)
+        styled_seg = _decorate_chinese_dialogue(escaped)
+        html_blocks.append(f'<p class="story-para">{styled_seg}</p>')
+        idx += 1
 
-    return final_output
+    if not html_blocks:
+        return ""
+    return f'<div class="story-prose">{"".join(html_blocks)}</div>'
 
 
-def display_novel_with_bold_status(text: str):
+def display_novel_with_bold_status(text: str, speaker_name: str = "", avatar_b64: str = "", subtitle: str = ""):
     """
-    🎬 隔离版历史渲染器：通过私有物理印记切分，绝对保护小说正文不被误杀消失
+    🎬 隔离版历史渲染器：高定书卷正文 + 精致玻璃态物理/官能遥测面板
     """
     if not text:
         return
@@ -1433,11 +3195,13 @@ def display_novel_with_bold_status(text: str):
         main_story = text.strip()
         metadata_zone = ""
 
-    # 2. 渲染独立的小说正文（不再受到任何生理和场景正则的干扰）
-    if main_story:
-        st.markdown(novel_text_formatter(main_story), unsafe_allow_html=True)
+    # 2. 渲染角色书卷名牌 + 独立小说正文
+    header_html = render_folio_speaker_bar(speaker_name, avatar_b64, subtitle) if speaker_name else '<div class="chat-role-marker chat-role-assistant"></div>'
+    story_html = novel_text_formatter(main_story) if main_story else ""
+    if header_html or story_html:
+        st.markdown(header_html + story_html, unsafe_allow_html=True)
 
-    # 3. 解析并重绘多轨物理现状面板
+    # 3. 解析并重绘高定双列遥测面板
     if metadata_zone:
         clean_meta = re.sub(r'====\s*SIGNAL\s*(?:START|END)\s*====', '', metadata_zone).strip()
 
@@ -1451,14 +3215,28 @@ def display_novel_with_bold_status(text: str):
         s_clothes = c_m.group(1).strip() if c_m else ""
 
         if s_time:
-            st.markdown(f"""
-            <div class="role-status-block" style="border-left: 5px solid #00b4d8 !important; background: linear-gradient(135deg, rgba(0,180,216,0.06) 0%, rgba(255,255,255,0) 100%) !important; margin-top:0.5rem !important;">
-                <div class="role-status-name" style="color: #00b4d8 !important;">🌐 物理演变时空与服饰现状</div>
-                <span class="role-status-row"><span style="color: #00b4d8 !important; font-weight: 900;">⏱️ 剧情时间：</span>{s_time}</span>
-                <span class="role-status-row"><span style="color: #00b4d8 !important; font-weight: 900;">📍 微观地点：</span>{s_place}</span>
-                <span class="role-status-row"><span style="color: #00b4d8 !important; font-weight: 900;">👗 角色着装：</span>{s_clothes}</span>
-            </div>
-            """, unsafe_allow_html=True)
+            scene_items = []
+            scene_items.append(
+                f'<div class="telemetry-item"><div class="telemetry-label">⏱ 剧情时序</div>'
+                f'<div class="telemetry-value">{html.escape(s_time)}</div></div>'
+            )
+            if s_place:
+                scene_items.append(
+                    f'<div class="telemetry-item"><div class="telemetry-label">📍 微观场域</div>'
+                    f'<div class="telemetry-value">{html.escape(s_place)}</div></div>'
+                )
+            if s_clothes:
+                scene_items.append(
+                    f'<div class="telemetry-item full-span"><div class="telemetry-label">✦ 角色着装</div>'
+                    f'<div class="telemetry-value">{html.escape(s_clothes)}</div></div>'
+                )
+            st.markdown(
+                f'<div class="telemetry-card accent-gold">'
+                f'<div class="telemetry-header"><span>✦ 时空演变与着装定格</span><span>SCENE STATE</span></div>'
+                f'<div class="telemetry-grid">{"".join(scene_items)}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
 
         # 动态解析全身六维局部官能知觉
         pos_v, breast_v, secret_v, ass_v, mouth_v, leg_v = "", "", "", "", "", ""
@@ -1479,7 +3257,7 @@ def display_novel_with_bold_status(text: str):
 
         if pos_v or breast_v or secret_v:
             role_name_search = re.search(r'\[([^\]]+)\]', clean_meta)
-            captured_role_name = f"[{role_name_search.group(1)}]" if role_name_search else "角色"
+            captured_role_name = role_name_search.group(1) if role_name_search else "角色"
 
             if not pos_v: pos_v = "物理体位紧密纠缠定格"
             if not breast_v: breast_v = "顶端在布料摩擦下持续坚硬应激"
@@ -1488,17 +3266,25 @@ def display_novel_with_bold_status(text: str):
             if not mouth_v: mouth_v = "吞咽急促，吐息间散发着炽热呼吸"
             if not leg_v: leg_v = "双腿因敏感而呈现轻微的应激颤抖"
 
-            status_html = f"""
-            <div class="role-status-block">
-                <div class="role-status-name">{captured_role_name} 实时多轨官能知觉</div>
-                <span class="role-status-row"><span class="role-status-label">🎬 当前姿势：</span>{pos_v}</span>
-                <span class="role-status-row"><span class="role-status-label">🍒 双乳知觉：</span>{breast_v}</span>
-                <span class="role-status-row"><span class="role-status-label">💧 秘处状态：</span>{secret_v}</span>
-                <span class="role-status-row"><span class="role-status-label">🍑 臀部后庭：</span>{ass_v}</span>
-                <span class="role-status-row"><span class="role-status-label">👄 口腔呼吸：</span>{mouth_v}</span>
-                <span class="role-status-row"><span class="role-status-label">🦵 双腿应激：</span>{leg_v}</span>
-            </div>
-            """
+            sensory_pairs = [
+                ("当前姿势", pos_v),
+                ("双乳知觉", breast_v),
+                ("秘处状态", secret_v),
+                ("臀部后庭", ass_v),
+                ("口腔呼吸", mouth_v),
+                ("双腿应激", leg_v),
+            ]
+            sensory_cells = "".join(
+                f'<div class="telemetry-item"><div class="telemetry-label">· {lbl}</div>'
+                f'<div class="telemetry-value">{html.escape(val)}</div></div>'
+                for lbl, val in sensory_pairs
+            )
+            status_html = (
+                f'<div class="telemetry-card accent-rose">'
+                f'<div class="telemetry-header"><span>✦ {html.escape(captured_role_name)} · 多轨官能感知</span><span>SENSORY</span></div>'
+                f'<div class="telemetry-grid">{sensory_cells}</div>'
+                f'</div>'
+            )
             st.markdown(status_html, unsafe_allow_html=True)
 
 
@@ -2089,6 +3875,8 @@ def get_default_data():
         "global_user_name": "玩家",
         "current_session_key": "👤 单聊：赛博贩子-丽莎",
         "style_preference": "processed_2",   # ✨ 新增这一行
+        "ui_theme": "ivory",
+        "ui_font_scale": "standard",
         "group_rooms": {},
         "roles": {
             "赛博贩子-丽莎": {
@@ -2136,9 +3924,13 @@ def load_cloud_data():
             with open(DATA_FILE, "r", encoding="utf-8") as f:
                 saved_data = json.load(f)
 
-                # ---- 保证全局风格偏好存在 ----
+                # ---- 保证全局风格与视觉偏好存在 ----
                 if "style_preference" not in saved_data:
                     saved_data["style_preference"] = "processed_2"
+                if "ui_theme" not in saved_data or saved_data["ui_theme"] not in ATELIER_THEMES:
+                    saved_data["ui_theme"] = "ivory"
+                if "ui_font_scale" not in saved_data or saved_data["ui_font_scale"] not in FONT_SCALES:
+                    saved_data["ui_font_scale"] = "standard"
 
                 # ---- 修补角色数据结构 ----
                 if "roles" in saved_data:
@@ -2497,13 +4289,23 @@ def is_context_overflow_error(err):
 
 
 # ==========================================
-# 1. 页面基本配置与顶层数据加载
+# 1. 顶层数据加载与高定视觉主题注入
 # ==========================================
-st.set_page_config(page_title="AI 角色扮演动作检定沙盒", layout="wide")
-st.title("🎭 AI 角色扮演私有沙盒 (⚙️方案A分离重构版)")
-
 if "all_sessions_db" not in st.session_state:
     st.session_state.all_sessions_db = load_cloud_data()
+
+if "ui_theme" not in st.session_state:
+    st.session_state.ui_theme = st.session_state.all_sessions_db.get("ui_theme", "ivory")
+if st.session_state.ui_theme not in ATELIER_THEMES:
+    st.session_state.ui_theme = "ivory"
+
+if "ui_font_scale" not in st.session_state:
+    st.session_state.ui_font_scale = st.session_state.all_sessions_db.get("ui_font_scale", "standard")
+if st.session_state.ui_font_scale not in FONT_SCALES:
+    st.session_state.ui_font_scale = "standard"
+
+# 注入当前高定主题与桌面/手机双端响应式排版样式
+inject_atelier_styles(st.session_state.ui_theme, st.session_state.ui_font_scale)
 
 if "current_session_key" not in st.session_state:
     st.session_state.current_session_key = st.session_state.all_sessions_db["current_session_key"]
@@ -2520,413 +4322,8 @@ if "group_round_ended" not in st.session_state: st.session_state.group_round_end
 if "group_original_queue" not in st.session_state: st.session_state.group_original_queue = []
 
 # ==========================================
-# 2. 侧边栏控制台
+# 2. 文风与模型基础参数预同步（确保侧边栏四标签与主舞台实时对齐）
 # ==========================================
-st.sidebar.header("🟢 微信会话选择列表")
-
-available_roles_list = list(st.session_state.all_sessions_db["roles"].keys())
-available_groups_list = list(st.session_state.all_sessions_db["group_rooms"].keys())
-session_menu_options = [f"👤 单聊：{name}" for name in available_roles_list] + [f"💬 群聊：{gname}" for gname in
-                                                                              available_groups_list]
-
-if st.session_state.current_session_key not in session_menu_options:
-    st.session_state.current_session_key = session_menu_options[0]
-
-selected_session = st.sidebar.selectbox(
-    "切换当前聊天对话框（单聊/群聊独立切换）",
-    options=session_menu_options,
-    index=session_menu_options.index(st.session_state.current_session_key),
-    key="session_selector_widget"
-)
-
-if selected_session != st.session_state.current_session_key:
-    save_local_data()
-    st.session_state.current_session_key = selected_session
-    st.session_state.group_active_agent = ""
-    st.session_state.group_active_queue = []
-    st.rerun()
-
-curr_sk = st.session_state.current_session_key
-is_group_chat = curr_sk.startswith("💬 群聊：")
-
-if not is_group_chat:
-    target_girl = curr_sk.replace("👤 单聊：", "")
-    role_data = st.session_state.all_sessions_db["roles"][target_girl]
-    chat_history_view = role_data["chat_history"]
-    st.session_state.group_members_list = []
-
-    # 💭 闪回记忆查看器：在侧边栏显示当前角色最新一次的闪回记录，点击显示、再点隐藏，并支持一键清空
-    st.sidebar.write("---")
-    st.sidebar.subheader("💭 闪回记忆（最新一次）")
-    show_flashback = st.sidebar.checkbox(
-        "点击显示 / 再点隐藏",
-        value=False,
-        key=f"show_flashback_{target_girl}",
-    )
-    dream_text = role_data.get("dream_result", "")
-    if show_flashback:
-        if dream_text:
-            st.sidebar.markdown(dream_text)
-        else:
-            st.sidebar.caption("暂无闪回记忆。")
-    if dream_text:
-        if st.sidebar.button(
-            "🗑️ 清空闪回记忆（卸除情绪叠加）",
-            key=f"clear_flashback_{target_girl}",
-            use_container_width=True,
-        ):
-            role_data["dream_result"] = ""
-            role_data["dream_since_index"] = 0
-            save_local_data()
-            st.toast("💭 已清空当前角色的闪回记忆，情绪叠加已卸除。")
-            st.rerun()
-else:
-    g_name = curr_sk.replace("💬 群聊：", "")
-    room_data = st.session_state.all_sessions_db["group_rooms"][g_name]
-    # 👇 这行提前赋值，避免后续访问时键不存在
-    st.session_state.group_members_list = room_data["members"]
-
-    if "background_story" not in room_data:
-        # 使用本地变量，不依赖 session_state
-        first_member = room_data["members"][0]
-        room_data["background_story"] = st.session_state.all_sessions_db["roles"][first_member]["background_story"]
-
-    group_output_template = """
-【🎬 本轮群聊发言格式（轻量级五步法，适合群聊快节奏）】
-请严格按照以下结构组织你的回复，每步1~2句即可，不要拖沓：
-
-1️⃣ **场景/氛围微描写**（1句）
-用一句话描写你当前所处的微环境或身体感受，比如灯光、气味、衣物的触感、身体的应激反应。引出当下的氛围。
-*例：客厅昏黄的灯光洒在她脸上，空气中弥漫着百雀羚淡淡的香气。*
-
-2️⃣ **承接上文 + 带动作的台词**（1~2句）
-先对你的上一位发言者（或玩家）的话做出反应，然后用一句带动作的对白把剧情往前推。动作要具体、有画面感。
-*例：她听到这话，手指下意识地蜷缩了一下，声音软了几分：“你这孩子……又在胡说什么呢。”*
-
-3️⃣ **关键身体细节的特写**（1~2句）
-挑一个此刻最“出格”的身体部位或衣物的细节进行特写，让它成为这个段落的视觉钩子。
-*例：随着她低头，那件松垮的V领家居服领口垂了下来，锁骨下方一片白皙随呼吸起伏着。*
-
-4️⃣ **情绪/官能反应升级**（1~2句）
-描写你此刻的内心情绪或生理上的应激反应，可以是害羞、紧张、窃喜，也可以是皮肤泛红、呼吸加促、肌肉紧绷。让读者感受到“这一刻的失控感”。
-*例：一股燥热从胸口窜上脖颈，她的耳尖已经红透了，呼吸也变得有些急促。*
-
-5️⃣ **留给下一位的互动钩子**（1句，必须包含台词或提问）
-用一句带有挑衅、撒娇或询问性质的台词结束，目的是让玩家或下一位AI成员必须接话，不能冷场。
-*例：“你、你别一直盯着我看呀……倒是说句话嘛。”*
-
-⚠️ 绝对禁止使用0️⃣1️⃣2️⃣3️⃣等分幕符号，请用自然段落直接写，但内部请暗暗遵循这五步的节奏。保持与「六维官能黄金范本」一致的直白、露骨、高密度的叙事笔触。
-"""
-
-    chat_history_view = synthesize_group_chat_history(g_name, st.session_state.group_members_list)
-
-# 群内点名小圆点
-called_agents_list = []
-if is_group_chat:
-    st.sidebar.write("---")
-    st.sidebar.subheader("🎯 实时点名（控制谁听话回应）")
-    for m in st.session_state.group_members_list:
-        if st.sidebar.checkbox(f"🟢 准许【{m}】响应回复", value=True, key=f"call_dot_{curr_sk}_{m}"):
-            called_agents_list.append(m)
-
-# 常驻建群区
-st.sidebar.write("---")
-st.sidebar.subheader("➕ 微信式自由拉群房间")
-input_g_name = st.sidebar.text_input("1. 输入微信群名字（如：大乱斗）：", value="", key="g_name_input_widget")
-
-st.sidebar.caption("2. 勾选需要拉进该群的初始联系人：")
-pulled_members = []
-for r_name in available_roles_list:
-    if st.sidebar.checkbox(f"拉【{r_name}】进群", value=False, key=f"pull_action_check_{r_name}"):
-        pulled_members.append(r_name)
-
-if st.sidebar.button("🚀 创立并无缝切入该群聊", use_container_width=True):
-    clean_room_name = input_g_name.strip()
-    if clean_room_name == "":
-        st.sidebar.error("❌ 群名字不能为空！")
-    elif clean_room_name in st.session_state.all_sessions_db["group_rooms"]:
-        st.sidebar.error("❌ 这个微信群名字已经存在了！")
-    elif not pulled_members:
-        st.sidebar.error("❌ 请至少勾选一位AI成员！")
-    else:
-        save_local_data()
-        st.session_state.all_sessions_db["group_rooms"][clean_room_name] = {"members": pulled_members}
-        st.session_state.all_sessions_db["group_rooms"][clean_room_name]["background_story"] = \
-        st.session_state.all_sessions_db["roles"][pulled_members[0]]["background_story"]
-        st.session_state.current_session_key = f"💬 群聊：{clean_room_name}"
-        st.session_state.group_active_agent = ""
-        st.session_state.group_active_queue = []
-        save_local_data()
-        st.toast(f"🎉 微信群【{clean_room_name}】建立成功！")
-        st.rerun()
-
-if is_group_chat:
-    st.sidebar.write("---")
-    st.sidebar.subheader("👥 本群在线群成员名单")
-    for m in st.session_state.group_members_list:
-        st.sidebar.write(f"• 👑 **{m}**")
-        # 📜 群规设定
-    st.sidebar.write("---")
-    st.sidebar.subheader("📜 本群专属群规（角色身份/关系定义）")
-    current_rules = room_data.get("rules", "")
-    new_rules = st.sidebar.text_area(
-        "输入群规（例如：莉莉是我的未婚妻，露娜是我的小师妹）",
-        value=current_rules,
-        height=100,
-        key=f"rules_input_{g_name}"
-    )
-    if new_rules != current_rules:
-        room_data["rules"] = new_rules
-        save_local_data()
-        st.sidebar.success("群规已实时更新～")
-
-# 独占单聊属性控制
-if not is_group_chat:
-    st.sidebar.write("---")
-    with st.sidebar.form(key=f"role_settings_form_{target_girl}"):
-        st.subheader("⚙️ 剧本设定与环境管理")
-        st.caption("提示：修改完下方设定后，请点击保存按钮统一应用。")
-
-        bg_val = st.text_area("当前背景剧情", value=role_data.get("background_story", ""), height=100)
-        status_val = st.text_area("角色的当前状态", value=role_data.get("character_status", ""), height=120)
-        sys_val = st.text_area("基本人设设定 (System Role)", value=role_data.get("system_role", ""), height=120)
-
-        # ✨ 修改头像
-        uploaded_avatar_edit = st.file_uploader("修改角色头像 (png/jpg)", type=["png","jpg","jpeg"], key=f"avatar_{target_girl}")
-
-        if st.form_submit_button("💾 统一保存并应用当前设定", use_container_width=True):
-            role_data["background_story"] = bg_val
-            role_data["character_status"] = status_val
-            role_data["system_role"] = sys_val
-            # ✨ 若上传了新头像则更新
-            if uploaded_avatar_edit is not None:
-                import base64
-                role_data["avatar"] = base64.b64encode(uploaded_avatar_edit.read()).decode("utf-8")
-            save_local_data()
-            st.toast("⚙️ 剧本环境参数覆写成功！")
-            st.rerun()
-
-        # ========== 🎬 导演模式：大纲与动态剧本管理 ==========
-    st.sidebar.write("---")
-    st.sidebar.subheader("🎬 导演模式（PMAI）")
-    st.caption("保存大纲后，导演AI将在每轮对话后自动生成当前场景剧本并引导剧情。")
-
-    outline_val = st.sidebar.text_area(
-        "📝 零碎大纲",
-        value=role_data.get("story_outline", ""),
-        height=120,
-        key=f"outline_{target_girl}"
-    )
-    col_out1, col_out2 = st.sidebar.columns(2)
-    with col_out1:
-        if st.button("💾 保存大纲", key=f"save_outline_{target_girl}", use_container_width=True):
-            role_data["story_outline"] = outline_val
-            # 保存大纲时，清空当前动态剧本，让下一轮重新生成第一幕
-            role_data.pop("dynamic_script", None)
-            save_local_data()
-            st.toast("大纲已保存，导演模式将在下轮对话中激活。")
-    with col_out2:
-        if st.button("🗑️ 清空大纲", key=f"clear_outline_{target_girl}", use_container_width=True):
-            role_data["story_outline"] = ""
-            role_data.pop("dynamic_script", None)
-            # 同时清除导演选项
-            if "latest_pm_options" in st.session_state:
-                del st.session_state.latest_pm_options
-            save_local_data()
-            st.toast("大纲已清空，导演模式关闭。")
-            st.rerun()
-
-    # 新增：结束剧本按钮
-    if role_data.get("story_outline"):
-        if st.sidebar.button("🚪 结束当前剧本（关闭导演引导）", key=f"end_script_{target_girl}", use_container_width=True):
-            role_data.pop("dynamic_script", None)
-            if "latest_pm_options" in st.session_state:
-                del st.session_state.latest_pm_options
-            save_local_data()
-            st.sidebar.success("已结束当前剧本，导演选项消失。你可以继续自由演绎。")
-            st.rerun()
-
-    # 显示状态
-    if role_data.get("story_outline"):
-        if role_data.get("dynamic_script"):
-            st.sidebar.success("📜 当前场景剧本已生成，导演引导中...")
-        else:
-            st.sidebar.caption("⏳ 大纲已保存，下轮对话时导演将自动生成场景。")
-    else:
-        st.sidebar.caption("⚠️ 未保存大纲，导演模式未激活。")
-    # ===================================================
-
-    # 📌 核心事件备忘录
-    st.sidebar.write("---")
-    st.sidebar.subheader("📌 核心事件备忘录（永久记忆）")
-    updated_memories = []
-    if "memory_events" not in role_data:
-        role_data["memory_events"] = []
-
-    for i, event in enumerate(role_data["memory_events"]):
-        col_memo_txt, col_memo_del = st.columns([0.8, 0.2])
-        with col_memo_txt:
-            edited_event = st.text_input(f"事件 {i + 1}", value=event, key=f"{target_girl}_memo_edit_{i}")
-            updated_memories.append(edited_event)
-        with col_memo_del:
-            st.write("")
-            if st.button("❌", key=f"{target_girl}_memo_del_{i}"):
-                role_data["memory_events"].pop(i)
-                save_local_data()
-                st.rerun()
-
-    role_data["memory_events"] = updated_memories
-
-    new_event_input = st.sidebar.text_input("➕ 添加新核心记忆：", value="", key=f"{target_girl}_new_memo_widget")
-    if new_event_input:
-        clean_event = new_event_input.strip()
-        if clean_event and clean_event not in role_data["memory_events"]:
-            role_data["memory_events"].append(clean_event)
-            save_local_data()
-            st.rerun()
-
-st.sidebar.write("---")
-st.sidebar.header("🪄 一键 AI 智能人设生成")
-
-# 1. 初始化状态（gen_running 已经不需要了，只保留数据暂存）
-if "gen_role_res" not in st.session_state: st.session_state.gen_role_res = ""
-if "gen_role_desc" not in st.session_state: st.session_state.gen_role_desc = ""
-
-# 2. 动态描述输入框
-tmp_desc = st.sidebar.text_area("输入核心描述碎片（如：傲娇大小姐）：", value=st.session_state.gen_role_desc)
-
-col_g1, col_g2 = st.sidebar.columns(2)
-with col_g1:
-    # ⚡ 线上同步安全版触发器
-    if st.button("🔮 依据范例生成", use_container_width=True) and tmp_desc.strip():
-        st.session_state.gen_role_desc = tmp_desc
-
-        # 🚀 阻断式流式直出，右上角自动转圈，侧边栏瀑布吐字，30秒稳稳落盒
-        # 生成成功后刷新，把成果同步到下方的“赋予她的基本人设”输入框里；
-        # 连续拒答时保留错误提示，方便用户调整描述后再次尝试。
-        if run_secure_generation(tmp_desc):
-            st.rerun()
-
-with col_g2:
-    if st.button("🗑️ 清除生成暂存", use_container_width=True):
-        st.session_state.gen_role_desc = ""
-        st.session_state.gen_role_res = ""
-        st.rerun()
-
-st.sidebar.write("---")
-st.sidebar.subheader("➕ 确认添加单聊AI角色联系人")
-
-with st.sidebar.container():
-    new_role_name = st.text_input("输入新角色名字：", value="")
-
-    # 动态回填：要么你手动点同步，要么你在主界面正常玩游戏发消息，只要页面产生交互，结果就会悄悄落盒在这里
-    init_sys = st.text_area(
-        "赋予她的基本人设：",
-        value=st.session_state.gen_role_res if st.session_state.gen_role_res else "",
-        height=300
-    )
-
-    init_bg = st.text_area("初始背景剧情设定：", value="")
-
-    # ✨ 新增：上传头像（可选）
-    uploaded_avatar_new = st.file_uploader("上传角色头像（可选）", type=["png","jpg","jpeg"], key="new_role_avatar")
-
-    if st.button("✨ 确认创造该全新角色联系人", use_container_width=True):
-        clean_name = new_role_name.strip()
-        if clean_name == "" or clean_name in available_roles_list:
-            st.error("❌ 名字不能为空或联系人已存在！")
-        else:
-            # ✨ 处理头像转base64
-            avatar_base64 = ""
-            if uploaded_avatar_new is not None:
-                import base64
-                avatar_bytes = uploaded_avatar_new.read()
-                avatar_base64 = base64.b64encode(avatar_bytes).decode("utf-8")
-
-            st.session_state.all_sessions_db["roles"][clean_name] = {
-                "chat_history": [],
-                "summarized_history": [],
-                "system_role": init_sys.strip(),
-                "background_story": init_bg.strip(),
-                "character_status": f"[{clean_name}]\n阴道：干燥紧闭。\n乳头：平软未勃起。\n大腿内侧：皮肤处于常温状态。",
-                "favorability": 0,
-                "memory_events": [],
-                "avatar": avatar_base64,   # ✨ 头像存这里
-                "compaction_checkpoint": "",   # 🧠 方案 B 渲染后的完整剧情记忆档案
-                "compaction_archive": "",      # 🧠 方案 B：早期前情总纲
-                "compaction_chapters": [],     # 🧠 方案 B：客观章节摘要列表
-                "compaction_state": "",        # 🧠 方案 B：当前动态状态卡
-                "compaction_cut": 0,
-            }
-            st.session_state.current_session_key = f"👤 单聊：{clean_name}"
-            st.session_state.gen_role_desc = ""
-            st.session_state.gen_role_res = ""
-            save_local_data()
-            st.rerun()
-
-# 🚨 危险清理区
-st.sidebar.write("---")
-st.sidebar.header("🚨 危险清理区")
-if is_group_chat:
-    if st.sidebar.button("🗑️ 彻底解散并永久删除当前群聊房间", type="primary", use_container_width=True):
-        g_target = curr_sk.replace("💬 群聊：", "")
-
-        # 1. 深度无痕清洗群内所有AI角色的记忆污点
-        for agent in available_roles_list:
-            if agent in st.session_state.all_sessions_db["roles"]:
-                role_ref = st.session_state.all_sessions_db["roles"][agent]
-
-                # ✨【无痕清洗 A】：彻底拔除聊天历史中所有属于该群聊的消息，或者内容包含群名标签的消息
-                if "chat_history" in role_ref:
-                    role_ref["chat_history"] = [
-                        msg for msg in role_ref["chat_history"]
-                        if msg.get("from_group") != g_target and f"群聊【{g_target}】" not in msg.get("content", "")
-                    ]
-
-                # ✨【无痕清洗 B】：彻底清空大模型为本轮群聊对线生成的旁白事实大纲，防止单聊时系统认知错乱
-                if "summarized_history" in role_ref:
-                    role_ref["summarized_history"] = []
-
-                # ✨【无痕清洗 C】：将该女性角色的生理肉体档案瞬间“重置复原”到常态，擦除群聊中失控、暴露或崩溃的所有激荡数值
-                role_ref[
-                    "character_status"] = f"[{agent}]\n阴道：干燥紧闭。\n乳头：平软未勃起。\n大腿内侧：皮肤处于常温状态。"
-
-        # 2. 从服务器本地数据库字典中彻底抹去这个房间
-        st.session_state.all_sessions_db["group_rooms"].pop(g_target, None)
-
-        # 3. 将玩家的当前视图安全重定向回第一个单聊联系人
-        st.session_state.current_session_key = "👤 单聊：" + available_roles_list[0]
-        st.session_state.group_active_agent = ""
-        st.session_state.group_active_queue = []
-
-        # 4. 🔥【核心修复】：强制锁定线程锁，将全新的“净化版数据”绝对同步更新到本地 JSON 文件中
-        save_local_data()
-
-        st.toast(f"🔥 修罗场房间【{g_target}】已彻底解散！她们的记忆与生理档案已无痕退回单聊常态！")
-        st.rerun()
-else:
-    if st.sidebar.button("🧹 只清空当前角色聊天历史", type="secondary", use_container_width=True):
-        clear_current_chat_only()
-        st.toast("🧹 当前角色的所有聊天记录及事实大纲已被完全抹清！")
-        st.rerun()
-
-    if st.sidebar.button("💥 毁灭删除（永久抹除当前单人角色）", type="primary", use_container_width=True):
-        role_to_delete = curr_sk.replace("👤 单聊：", "")
-        if role_to_delete in st.session_state.all_sessions_db["roles"]:
-            st.session_state.all_sessions_db["roles"].pop(role_to_delete, None)
-            remaining_roles = list(st.session_state.all_sessions_db["roles"].keys())
-            if remaining_roles:
-                st.session_state.current_session_key = f"👤 单聊：{remaining_roles[0]}"
-            else:
-                st.session_state.all_sessions_db = get_default_data()
-                st.session_state.current_session_key = st.session_state.all_sessions_db["current_session_key"]
-
-            save_local_data()
-            st.toast(f"🔥 AI 角色【{role_to_delete}】及其生理档案已被彻底永久删除！")
-            st.rerun()
-
-st.sidebar.write("---")
-st.sidebar.header("🎨 文风选择")
 style_options = {
     "夏舒兰-被催眠暴奸的冷艳美母文风": "processed_1",
     "白叶茹-公务员妈妈的非洲之旅文风": "processed_2",
@@ -2943,39 +4340,12 @@ style_options = {
     "妈妈娼馆-新架构测试": "processed_9_v2"
 }
 
-# ✨【新增】首次启动时，从云端数据库加载上次保存的偏好，并注入到 st.session_state 中
 if "style_selector_widget" not in st.session_state:
-    saved_pref = st.session_state.all_sessions_db.get("style_preference", "processed_2")  # 默认 processed_1
-    # 把类似 "processed_1" 的值翻译成下拉框里的中文名字
+    saved_pref = st.session_state.all_sessions_db.get("style_preference", "processed_2")
     reverse_map = {v: k for k, v in style_options.items()}
     default_name = reverse_map.get(saved_pref, list(style_options.keys())[0])
     st.session_state.style_selector_widget = default_name
 
-# 原来的 selectbox 保持不变（它会自动读取上面注入的初始值）
-selected_style_name = st.sidebar.selectbox(
-    "选择文风范例",
-    list(style_options.keys()),
-    index=0,    # 这个 index 在有 session_state 值的情况下会被忽略，保留没问题
-    key="style_selector_widget"
-)
-
-# 将选中文风的英文键存储
-st.session_state.selected_style_key = style_options[selected_style_name]
-
-# ✨【新增】一旦用户做出新的选择，立刻更新到本地数据库并保存
-pref_key = style_options[selected_style_name]
-if pref_key != st.session_state.all_sessions_db.get("style_preference"):
-    st.session_state.all_sessions_db["style_preference"] = pref_key
-    save_local_data()   # 这个函数你已经提前定义好了，直接调用即可
-
-st.sidebar.write("---")
-st.sidebar.header("🔑 接口配置")
-api_key = st.sidebar.text_input("DeepSeek API Key", type="password",
-                                value=st.secrets["deepseek"]["api_key"] if "deepseek" in st.secrets else "")
-
-# ==========================================
-# 💎 六维官能黄金范本（refined_style_patch，动态提取并组合 processed_rules）
-# ==========================================
 STYLE_SOURCE_ALIAS = {
     "processed_8": "processed_2",
     "processed_3_v2": "processed_3",
@@ -2983,11 +4353,16 @@ STYLE_SOURCE_ALIAS = {
     "processed_9_v2": "processed_9",
 }
 
-refined_style_patch = ""
-selected_key = st.session_state.get("selected_style_key", "processed_1")  # 兜底默认
+selected_style_name = st.session_state.get("style_selector_widget", list(style_options.keys())[0])
+if selected_style_name not in style_options:
+    selected_style_name = list(style_options.keys())[0]
+    st.session_state.style_selector_widget = selected_style_name
+
+st.session_state.selected_style_key = style_options[selected_style_name]
+selected_key = st.session_state.selected_style_key
 patch_key = STYLE_SOURCE_ALIAS.get(selected_key, selected_key)
-if "novel_style" in st.secrets and patch_key in st.secrets["novel_style"]:
-    refined_style_patch = f"{st.secrets['novel_style'][patch_key]}\n\n"
+_style_patch_raw = safe_get_secret("novel_style", patch_key, "")
+refined_style_patch = f"{_style_patch_raw}\n\n" if _style_patch_raw else ""
 
 # 文风学习的剧情化过渡（放在人设之后，承接最前方的范本教学）
 style_learning_intro = (
@@ -3092,80 +4467,574 @@ def get_active_word_banks(style_key=None):
 
 
 # ==========================================
-# 🧠 上下文自动总结控制台（DSH 式 compaction-basic）
+# 3. 侧边栏：L'Atelier 高定四维工作台
 # ==========================================
-st.sidebar.write("---")
-st.sidebar.header("🧠 上下文自动总结")
-st.sidebar.caption("移植自 DeepSeek Harness 的 compaction-basic 机制")
+st.sidebar.markdown(
+    '<div class="atelier-brand">'
+    '<div class="atelier-brand-left">'
+    '<div class="atelier-crest">✦</div>'
+    '<div>'
+    '<div class="atelier-brand-title">私语剧场</div>'
+    '<div class="atelier-brand-sub">Literary Atelier</div>'
+    '</div>'
+    '</div>'
+    '</div>',
+    unsafe_allow_html=True,
+)
 
-ctx_window = st.sidebar.number_input(
-    "模型上下文窗口 (tokens)",
-    min_value=10000, max_value=10000000, step=10000,
-    value=DEFAULT_CONTEXT_WINDOW,
-    key="ctx_window_value",
-    help="harness 中 deepseek-v4-flash / v4-pro 的目录值均为 1,000,000；"
-         "触发阈值 80%、保留尾部 16% 与 harness 默认一致。",
+# 一键三主题瞬时切换条（象牙书卷 / 暗夜丝绒 / 雾霭青瓷，桌面与手机均水平三格）
+st.sidebar.markdown('<div class="theme-bar-anchor"></div>', unsafe_allow_html=True)
+t_cols = st.sidebar.columns(3)
+for idx_t, t_key in enumerate(["ivory", "noir", "celadon"]):
+    t_info = ATELIER_THEMES[t_key]
+    is_active_theme = (st.session_state.ui_theme == t_key)
+    with t_cols[idx_t]:
+        if st.button(
+            t_info["short"],
+            key=f"theme_btn_{t_key}",
+            type="primary" if is_active_theme else "secondary",
+            use_container_width=True,
+        ):
+            if not is_active_theme:
+                st.session_state.ui_theme = t_key
+                st.session_state.all_sessions_db["ui_theme"] = t_key
+                save_local_data()
+                st.rerun()
+
+# 常驻会话选择器
+st.sidebar.markdown('<div class="sidebar-section-label">会话切换 · STAGE</div>', unsafe_allow_html=True)
+
+available_roles_list = list(st.session_state.all_sessions_db["roles"].keys())
+available_groups_list = list(st.session_state.all_sessions_db["group_rooms"].keys())
+session_menu_options = [f"👤 单聊：{name}" for name in available_roles_list] + [
+    f"💬 群聊：{gname}" for gname in available_groups_list
+]
+
+if st.session_state.current_session_key not in session_menu_options:
+    st.session_state.current_session_key = session_menu_options[0]
+
+selected_session = st.sidebar.selectbox(
+    "切换当前聊天对话框",
+    options=session_menu_options,
+    index=session_menu_options.index(st.session_state.current_session_key),
+    key="session_selector_widget",
+    label_visibility="collapsed",
 )
-auto_compact = st.sidebar.checkbox(
-    "接近上限时自动总结早期历史",
-    value=True,
-    key="auto_compact_enabled",
-)
+
+if selected_session != st.session_state.current_session_key:
+    save_local_data()
+    st.session_state.current_session_key = selected_session
+    st.session_state.group_active_agent = ""
+    st.session_state.group_active_queue = []
+    st.rerun()
+
+curr_sk = st.session_state.current_session_key
+is_group_chat = curr_sk.startswith("💬 群聊：")
 
 if not is_group_chat:
+    target_girl = curr_sk.replace("👤 单聊：", "")
+    role_data = st.session_state.all_sessions_db["roles"][target_girl]
+    chat_history_view = role_data["chat_history"]
+    st.session_state.group_members_list = []
+else:
+    g_name = curr_sk.replace("💬 群聊：", "")
+    room_data = st.session_state.all_sessions_db["group_rooms"][g_name]
+    st.session_state.group_members_list = room_data["members"]
+
+    if "background_story" not in room_data:
+        first_member = room_data["members"][0]
+        room_data["background_story"] = st.session_state.all_sessions_db["roles"][first_member]["background_story"]
+
+    group_output_template = """
+【🎬 本轮群聊发言格式（轻量级五步法，适合群聊快节奏）】
+请严格按照以下结构组织你的回复，每步1~2句即可，不要拖沓：
+
+1️⃣ **场景/氛围微描写**（1句）
+用一句话描写你当前所处的微环境或身体感受，比如灯光、气味、衣物的触感、身体的应激反应。引出当下的氛围。
+*例：客厅昏黄的灯光洒在她脸上，空气中弥漫着百雀羚淡淡的香气。*
+
+2️⃣ **承接上文 + 带动作的台词**（1~2句）
+先对你的上一位发言者（或玩家）的话做出反应，然后用一句带动作的对白把剧情往前推。动作要具体、有画面感。
+*例：她听到这话，手指下意识地蜷缩了一下，声音软了几分：“你这孩子……又在胡说什么呢。”*
+
+3️⃣ **关键身体细节的特写**（1~2句）
+挑一个此刻最“出格”的身体部位或衣物的细节进行特写，让它成为这个段落的视觉钩子。
+*例：随着她低头，那件松垮的V领家居服领口垂了下来，锁骨下方一片白皙随呼吸起伏着。*
+
+4️⃣ **情绪/官能反应升级**（1~2句）
+描写你此刻的内心情绪或生理上的应激反应，可以是害羞、紧张、窃喜，也可以是皮肤泛红、呼吸加促、肌肉紧绷。让读者感受到“这一刻的失控感”。
+*例：一股燥热从胸口窜上脖颈，她的耳尖已经红透了，呼吸也变得有些急促。*
+
+5️⃣ **留给下一位的互动钩子**（1句，必须包含台词或提问）
+用一句带有挑衅、撒娇或询问性质的台词结束，目的是让玩家或下一位AI成员必须接话，不能冷场。
+*例：“你、你别一直盯着我看呀……倒是说句话嘛。”*
+
+⚠️ 绝对禁止使用0️⃣1️⃣2️⃣3️⃣等分幕符号，请用自然段落直接写，但内部请暗暗遵循这五步的节奏。保持与「六维官能黄金范本」一致的直白、露骨、高密度的叙事笔触。
+"""
+
+    chat_history_view = synthesize_group_chat_history(g_name, st.session_state.group_members_list)
+
+# 群聊实时点名置顶呈现，单手一键切换发言阵容
+called_agents_list = []
+if is_group_chat:
+    st.sidebar.markdown('<div class="sidebar-section-label">实时点名 · ROLL CALL</div>', unsafe_allow_html=True)
+    for m in st.session_state.group_members_list:
+        if st.sidebar.checkbox(f"准许【{m}】本轮发言", value=True, key=f"call_dot_{curr_sk}_{m}"):
+            called_agents_list.append(m)
+
+# 预先计算单聊上下文水位（供记忆仪表盘与主舞台名片共用）
+ctx_window = int(st.session_state.get("ctx_window_value", DEFAULT_CONTEXT_WINDOW))
+auto_compact = bool(st.session_state.get("auto_compact_enabled", True))
+current_ctx_pct = None
+current_est_tok = 0
+current_cut = 0
+current_rendered_cp = ""
+if not is_group_chat:
     try:
-        single_msgs = [m for m in role_data.get("chat_history", [])
-                       if isinstance(m, dict) and not m.get("from_group")]
-        cut = max(0, min(int(role_data.get("compaction_cut") or 0), len(single_msgs)))
-        rendered_cp = get_rendered_checkpoint(role_data)
+        single_msgs = [
+            m for m in role_data.get("chat_history", [])
+            if isinstance(m, dict) and not m.get("from_group")
+        ]
+        current_cut = max(0, min(int(role_data.get("compaction_cut") or 0), len(single_msgs)))
+        current_rendered_cp = get_rendered_checkpoint(role_data)
         base_chars = (
             len(assemble_persona(
                 target_girl, "玩家",
                 role_data.get("system_role", "") or "",
                 role_data.get("background_story", "") or ""))
             + len(refined_style_patch)
-            + len(rendered_cp)
-            + sum(len(m.get("content", "")) for m in single_msgs[cut:])
+            + len(current_rendered_cp)
+            + sum(len(m.get("content", "")) for m in single_msgs[current_cut:])
         )
-        est_tok = estimate_tokens(base_chars)
-        pct = min(100.0, est_tok / max(ctx_window, 1) * 100.0)
-        st.sidebar.caption(f"📊 上下文用量估算：约 {pct:.1f}%（{est_tok:,} / {ctx_window:,} tokens）")
-        if rendered_cp:
+        current_est_tok = estimate_tokens(base_chars)
+        current_ctx_pct = min(100.0, current_est_tok / max(ctx_window, 1) * 100.0)
+    except Exception:
+        current_ctx_pct = None
+
+# 侧边栏四维高定工作台 Tabs（精炼双字标签，桌面与手机均零裁切对齐）
+tab_stage, tab_memory, tab_create, tab_sys = st.sidebar.tabs(["剧场", "记忆", "创角", "系统"])
+
+# ---------- TAB 1: 🎭 剧场（文风 / 剧本环境 / 导演模式 / 群规） ----------
+with tab_stage:
+    st.markdown('<div class="sidebar-section-label">叙事笔触 · STYLE</div>', unsafe_allow_html=True)
+    selected_style_name = st.selectbox(
+        "选择文风范例",
+        list(style_options.keys()),
+        index=0,
+        key="style_selector_widget",
+        label_visibility="collapsed",
+    )
+    st.session_state.selected_style_key = style_options[selected_style_name]
+    pref_key = style_options[selected_style_name]
+    if pref_key != st.session_state.all_sessions_db.get("style_preference"):
+        st.session_state.all_sessions_db["style_preference"] = pref_key
+        save_local_data()
+        st.rerun()
+
+    if not is_group_chat:
+        st.markdown('<div class="sidebar-section-label">剧本设定 · PERSONA</div>', unsafe_allow_html=True)
+        with st.expander("⚙️ 编辑人设 · 背景 · 肖像", expanded=False):
+            with st.form(key=f"role_settings_form_{target_girl}"):
+                st.caption("修改完成后点击底部按钮统一保存并生效。")
+                bg_val = st.text_area("当前背景剧情", value=role_data.get("background_story", ""), height=96)
+                status_val = st.text_area("角色的当前状态", value=role_data.get("character_status", ""), height=108)
+                sys_val = st.text_area("基本人设设定 (System Role)", value=role_data.get("system_role", ""), height=120)
+                uploaded_avatar_edit = st.file_uploader(
+                    "上传或更换角色肖像 (PNG/JPG)",
+                    type=["png", "jpg", "jpeg"],
+                    key=f"avatar_{target_girl}",
+                )
+                if st.form_submit_button("💾 保存并应用当前设定", use_container_width=True):
+                    role_data["background_story"] = bg_val
+                    role_data["character_status"] = status_val
+                    role_data["system_role"] = sys_val
+                    if uploaded_avatar_edit is not None:
+                        role_data["avatar"] = base64.b64encode(uploaded_avatar_edit.read()).decode("utf-8")
+                    save_local_data()
+                    st.toast("⚙️ 剧本环境参数已保存生效")
+                    st.rerun()
+
+        st.markdown('<div class="sidebar-section-label">导演模式 · PMAI</div>', unsafe_allow_html=True)
+        if role_data.get("story_outline"):
+            if role_data.get("dynamic_script"):
+                st.markdown('<span class="meta-chip gold">📜 当前场景剧本已生成 · 导演引导中</span>', unsafe_allow_html=True)
+            else:
+                st.markdown('<span class="meta-chip">⏳ 大纲已就绪 · 下轮对话自动开幕</span>', unsafe_allow_html=True)
+        else:
+            st.caption("填写零碎大纲并保存后，导演 AI 将在每轮自动生成场景剧本并引导剧情。")
+
+        outline_val = st.text_area(
+            "📝 剧情大纲",
+            value=role_data.get("story_outline", ""),
+            height=110,
+            key=f"outline_{target_girl}",
+            placeholder="写下想推进的情节节点、冲突或氛围走向…",
+        )
+        col_out1, col_out2 = st.columns(2)
+        with col_out1:
+            if st.button("💾 保存", key=f"save_outline_{target_girl}", use_container_width=True):
+                role_data["story_outline"] = outline_val
+                role_data.pop("dynamic_script", None)
+                save_local_data()
+                st.toast("大纲已保存，导演模式将在下轮对话中激活。")
+        with col_out2:
+            if st.button("🗑️ 清空", key=f"clear_outline_{target_girl}", use_container_width=True):
+                role_data["story_outline"] = ""
+                role_data.pop("dynamic_script", None)
+                if "latest_pm_options" in st.session_state:
+                    del st.session_state.latest_pm_options
+                save_local_data()
+                st.toast("大纲已清空，导演模式已关闭。")
+                st.rerun()
+
+        if role_data.get("story_outline"):
+            if st.button("🚪 结束当前剧本（切回自由演绎）", key=f"end_script_{target_girl}", use_container_width=True):
+                role_data.pop("dynamic_script", None)
+                if "latest_pm_options" in st.session_state:
+                    del st.session_state.latest_pm_options
+                save_local_data()
+                st.toast("已结束当前剧本，可继续自由演绎。")
+                st.rerun()
+    else:
+        st.markdown('<div class="sidebar-section-label">在场成员 · CAST</div>', unsafe_allow_html=True)
+        member_pills = "".join(
+            f'<span class="member-pill"><span class="member-pill-dot"></span>{html.escape(m)}</span>'
+            for m in st.session_state.group_members_list
+        )
+        st.markdown(f'<div class="member-pill-list">{member_pills}</div>', unsafe_allow_html=True)
+
+        st.markdown('<div class="sidebar-section-label">本群群规 · RULES</div>', unsafe_allow_html=True)
+        current_rules = room_data.get("rules", "")
+        new_rules = st.text_area(
+            "角色身份与关系定义",
+            value=current_rules,
+            height=115,
+            key=f"rules_input_{g_name}",
+            placeholder="例如：莉莉是我的未婚妻，露娜是我的小师妹…",
+        )
+        if new_rules != current_rules:
+            room_data["rules"] = new_rules
+            save_local_data()
+            st.toast("📜 群规已实时同步")
+
+# ---------- TAB 2: 🧠 记忆（上下文水位 / 压缩归档 / 闪回 / 永久备忘） ----------
+with tab_memory:
+    if not is_group_chat:
+        st.markdown('<div class="sidebar-section-label">记忆水位 · CONTEXT</div>', unsafe_allow_html=True)
+        if current_ctx_pct is not None:
             ch_cnt = len(role_data.get("compaction_chapters") or [])
             has_arc = bool((role_data.get("compaction_archive") or "").strip())
             has_st = bool((role_data.get("compaction_state") or "").strip())
-            st.sidebar.caption(
-                f"📦 记忆归档：已覆盖前 {cut} 条消息（前情总纲：{'有' if has_arc else '无'}｜"
-                f"章节：{ch_cnt}/{MAX_COMPACTION_CHAPTERS}｜状态卡：{'有' if has_st else '无'}）"
+            pips_html = "".join(
+                f'<span class="ctx-pip{" active" if i < ch_cnt else ""}"></span>'
+                for i in range(MAX_COMPACTION_CHAPTERS)
             )
-            with st.sidebar.expander("📖 查看当前压缩记忆档案", expanded=False):
-                st.markdown(rendered_cp)
-    except Exception:
-        pass
+            archive_summary = (
+                f'<div class="ctx-pips">'
+                f'<span>归档覆盖前 {current_cut} 条</span> · '
+                f'<span>章节 {pips_html} {ch_cnt}/{MAX_COMPACTION_CHAPTERS}</span> · '
+                f'<span>总纲{"有" if has_arc else "无"} / 状态卡{"有" if has_st else "无"}</span>'
+                f'</div>'
+                if current_rendered_cp else
+                '<div class="ctx-pips"><span>尚未触发章节归档，当前为全量原文上下文</span></div>'
+            )
+            st.markdown(
+                f'<div class="ctx-gauge-card">'
+                f'<div class="ctx-gauge-head">'
+                f'<span class="ctx-gauge-title">当前上下文占用</span>'
+                f'<span class="ctx-gauge-pct">{current_ctx_pct:.1f}%</span>'
+                f'</div>'
+                f'<div class="ctx-gauge-track"><div class="ctx-gauge-fill" style="width:{max(2.0, current_ctx_pct):.1f}%;"></div></div>'
+                f'<div class="ctx-gauge-meta">'
+                f'<span>约 {current_est_tok:,} tokens</span>'
+                f'<span>上限 {ctx_window:,}</span>'
+                f'</div>'
+                f'{archive_summary}'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
 
-if st.sidebar.button("📦 立即总结当前历史（/compact）", use_container_width=True,
-                     key="manual_compact_btn"):
-    if is_group_chat:
-        st.sidebar.warning("群聊暂不支持手动总结。")
+        if st.button("📦 立即归档历史 (/compact)", use_container_width=True, key="manual_compact_btn"):
+            with st.spinner("📦 正在将新增剧情归档为客观章节并更新状态卡…"):
+                res_manual = compact_role_history(
+                    client, role_data, target_girl, force=True, context_window=ctx_window
+                )
+            if res_manual.get("compacted"):
+                merge_note = "（已自动将早期章节归并进前情总纲）" if res_manual.get("merged_archive") else ""
+                st.toast(
+                    f"📦 归档完成：新增 {res_manual.get('span_messages', 0)} 条聊天已记入第 "
+                    f"{res_manual.get('chapter_count', 0)} 章（共覆盖前 {res_manual.get('cut', 0)} 条，保留最新一轮）{merge_note}"
+                )
+                st.rerun()
+            elif res_manual.get("reason") == "summary_refused":
+                st.error("🛡️ 模型触发拒答，已拦截并保留原有记忆与聊天原文，未做任何覆盖。")
+            elif res_manual.get("reason") == "summary_failed":
+                st.error(f"总结失败（已保留原有记忆不动）：{res_manual.get('error')}")
+            elif res_manual.get("reason") == "keep_latest_round":
+                st.toast("📭 需保留最新一轮聊天，暂无更早的新增对话可总结。")
+            else:
+                st.toast("📭 历史还不够长，暂时无需总结。")
+
+        if current_rendered_cp:
+            with st.expander("📖 查看当前压缩记忆档案", expanded=False):
+                st.markdown(current_rendered_cp)
+
+        # 💭 闪回记忆查看器
+        st.markdown('<div class="sidebar-section-label">闪回记忆 · FLASHBACK</div>', unsafe_allow_html=True)
+        dream_text = role_data.get("dream_result", "")
+        show_flashback = st.checkbox(
+            "展开最新一次内心闪回",
+            value=False,
+            key=f"show_flashback_{target_girl}",
+        )
+        if show_flashback:
+            if dream_text:
+                st.markdown(
+                    f'<div class="inner-monologue-card" style="margin:0.4rem 0 0.7rem 0;">'
+                    f'<div class="inner-monologue-header"><span>✦</span><span>最新内心整合</span></div>'
+                    f'<div class="inner-monologue-body" style="text-indent:0;font-size:13.5px;white-space:pre-wrap;">{html.escape(dream_text)}</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.caption("暂无闪回记忆，可点击主界面底部「💭 闪回」触发。")
+        if dream_text:
+            if st.button(
+                "🗑️ 清空闪回记忆",
+                key=f"clear_flashback_{target_girl}",
+                use_container_width=True,
+            ):
+                role_data["dream_result"] = ""
+                role_data["dream_since_index"] = 0
+                save_local_data()
+                st.toast("💭 已清空当前角色的闪回记忆，情绪叠加已卸除。")
+                st.rerun()
+
+        # 📌 核心事件备忘录（已修复原版误渲染到主页面的 Bug，稳妥归位侧边栏）
+        st.markdown('<div class="sidebar-section-label">永久备忘 · MEMORIES</div>', unsafe_allow_html=True)
+        updated_memories = []
+        if "memory_events" not in role_data:
+            role_data["memory_events"] = []
+
+        for i, event in enumerate(role_data["memory_events"]):
+            col_memo_txt, col_memo_del = st.columns([0.82, 0.18])
+            with col_memo_txt:
+                edited_event = st.text_input(
+                    f"事件 {i + 1}",
+                    value=event,
+                    key=f"{target_girl}_memo_edit_{i}",
+                    label_visibility="collapsed",
+                )
+                updated_memories.append(edited_event)
+            with col_memo_del:
+                if st.button("✕", key=f"{target_girl}_memo_del_{i}", use_container_width=True):
+                    role_data["memory_events"].pop(i)
+                    save_local_data()
+                    st.rerun()
+
+        role_data["memory_events"] = updated_memories
+
+        new_event_input = st.text_input(
+            "➕ 添加新核心记忆",
+            value="",
+            key=f"{target_girl}_new_memo_widget",
+            placeholder="输入永久记忆后回车添加…",
+        )
+        if new_event_input:
+            clean_event = new_event_input.strip()
+            if clean_event and clean_event not in role_data["memory_events"]:
+                role_data["memory_events"].append(clean_event)
+                save_local_data()
+                st.rerun()
     else:
-        with st.spinner("📦 正在将新增剧情归档为客观章节并更新状态卡…"):
-            res_manual = compact_role_history(client, role_data, target_girl,
-                                              force=True, context_window=ctx_window)
-        if res_manual.get("compacted"):
-            merge_note = "（已自动将早期章节归并进前情总纲）" if res_manual.get("merged_archive") else ""
-            st.toast(
-                f"📦 归档完成：新增 {res_manual.get('span_messages', 0)} 条聊天已记入第 "
-                f"{res_manual.get('chapter_count', 0)} 章（共覆盖前 {res_manual.get('cut', 0)} 条，保留最新一轮）{merge_note}"
-            )
+        st.info("群聊模式暂不提供单聊压缩归档与闪回面板，切换至单聊会话即可查看完整记忆仪表盘。")
+
+    st.markdown('<div class="sidebar-section-label">归档策略 · COMPACTION</div>', unsafe_allow_html=True)
+    ctx_window = st.number_input(
+        "模型上下文窗口 (tokens)",
+        min_value=10000, max_value=10000000, step=10000,
+        value=DEFAULT_CONTEXT_WINDOW,
+        key="ctx_window_value",
+        help="harness 中 deepseek-v4-flash / v4-pro 的目录值均为 1,000,000；触发阈值 80%、保留尾部 16%。",
+    )
+    auto_compact = st.checkbox(
+        "接近上限时自动总结早期历史",
+        value=True,
+        key="auto_compact_enabled",
+    )
+
+# ---------- TAB 3: ✨ 创角（AI 生成人设 / 新增角色 / 自由拉群） ----------
+with tab_create:
+    st.markdown('<div class="sidebar-section-label">AI 智能铸魂 · GENERATOR</div>', unsafe_allow_html=True)
+    tmp_desc = st.text_area(
+        "输入核心描述碎片",
+        value=st.session_state.gen_role_desc,
+        height=88,
+        placeholder="例如：表面清冷禁欲的豪门女高管，私下极具反差感…",
+    )
+    col_g1, col_g2 = st.columns(2)
+    with col_g1:
+        if st.button("🔮 生成", type="primary", use_container_width=True) and tmp_desc.strip():
+            st.session_state.gen_role_desc = tmp_desc
+            if run_secure_generation(tmp_desc):
+                st.rerun()
+    with col_g2:
+        if st.button("🗑️ 清除", use_container_width=True):
+            st.session_state.gen_role_desc = ""
+            st.session_state.gen_role_res = ""
             st.rerun()
-        elif res_manual.get("reason") == "summary_refused":
-            st.sidebar.error("🛡️ 模型触发拒答，已拦截并保留原有记忆与聊天原文，未做任何覆盖。")
-        elif res_manual.get("reason") == "summary_failed":
-            st.sidebar.error(f"总结失败（已保留原有记忆不动）：{res_manual.get('error')}")
-        elif res_manual.get("reason") == "keep_latest_round":
-            st.toast("📭 需保留最新一轮聊天，暂无更早的新增对话可总结。")
+
+    st.markdown('<div class="sidebar-section-label">创建单聊角色 · NEW ROLE</div>', unsafe_allow_html=True)
+    new_role_name = st.text_input("新角色名字", value="", placeholder="输入角色称呼…")
+    init_sys = st.text_area(
+        "赋予她的基本人设",
+        value=st.session_state.gen_role_res if st.session_state.gen_role_res else "",
+        height=200,
+        placeholder="可直接粘贴完整人设，或由上方 AI 一键生成后自动回填…",
+    )
+    init_bg = st.text_area(
+        "初始背景剧情设定",
+        value="",
+        height=90,
+        placeholder="时间：…\n地点：…\n氛围：…",
+    )
+    uploaded_avatar_new = st.file_uploader("上传角色肖像（可选）", type=["png", "jpg", "jpeg"], key="new_role_avatar")
+
+    if st.button("✨ 确认创造该全新角色", type="primary", use_container_width=True):
+        clean_name = new_role_name.strip()
+        if clean_name == "" or clean_name in available_roles_list:
+            st.error("❌ 名字不能为空或联系人已存在！")
         else:
-            st.toast("📭 历史还不够长，暂时无需总结。")
+            avatar_base64 = ""
+            if uploaded_avatar_new is not None:
+                avatar_base64 = base64.b64encode(uploaded_avatar_new.read()).decode("utf-8")
+
+            st.session_state.all_sessions_db["roles"][clean_name] = {
+                "chat_history": [],
+                "summarized_history": [],
+                "system_role": init_sys.strip(),
+                "background_story": init_bg.strip(),
+                "character_status": f"[{clean_name}]\n阴道：干燥紧闭。\n乳头：平软未勃起。\n大腿内侧：皮肤处于常温状态。",
+                "favorability": 0,
+                "memory_events": [],
+                "avatar": avatar_base64,
+                "compaction_checkpoint": "",
+                "compaction_archive": "",
+                "compaction_chapters": [],
+                "compaction_state": "",
+                "compaction_cut": 0,
+            }
+            st.session_state.current_session_key = f"👤 单聊：{clean_name}"
+            st.session_state.gen_role_desc = ""
+            st.session_state.gen_role_res = ""
+            save_local_data()
+            st.toast(f"✨ 角色「{clean_name}」已落墨登场")
+            st.rerun()
+
+    st.markdown('<div class="sidebar-section-label">自由拉群 · ENSEMBLE</div>', unsafe_allow_html=True)
+    input_g_name = st.text_input("群聊房间名字", value="", key="g_name_input_widget", placeholder="例如：深夜沙龙…")
+    st.caption("勾选需要拉入该房间的角色成员：")
+    pulled_members = []
+    for r_name in available_roles_list:
+        if st.checkbox(f"邀请【{r_name}】入场", value=False, key=f"pull_action_check_{r_name}"):
+            pulled_members.append(r_name)
+
+    if st.button("🚀 创立并切入群聊房间", use_container_width=True):
+        clean_room_name = input_g_name.strip()
+        if clean_room_name == "":
+            st.error("❌ 群名字不能为空！")
+        elif clean_room_name in st.session_state.all_sessions_db["group_rooms"]:
+            st.error("❌ 这个群聊名字已经存在了！")
+        elif not pulled_members:
+            st.error("❌ 请至少勾选一位 AI 成员！")
+        else:
+            save_local_data()
+            st.session_state.all_sessions_db["group_rooms"][clean_room_name] = {"members": pulled_members}
+            st.session_state.all_sessions_db["group_rooms"][clean_room_name]["background_story"] = (
+                st.session_state.all_sessions_db["roles"][pulled_members[0]]["background_story"]
+            )
+            st.session_state.current_session_key = f"💬 群聊：{clean_room_name}"
+            st.session_state.group_active_agent = ""
+            st.session_state.group_active_queue = []
+            save_local_data()
+            st.toast(f"🎉 群聊【{clean_room_name}】建立成功！")
+            st.rerun()
+
+# ---------- TAB 4: ⚙️ 系统（排版字号 / 模型与密钥 / 危险清理保护区） ----------
+with tab_sys:
+    st.markdown('<div class="sidebar-section-label">阅读字号 · TYPOGRAPHY</div>', unsafe_allow_html=True)
+    scale_keys = list(FONT_SCALES.keys())
+    scale_labels = [FONT_SCALES[k]["label"] for k in scale_keys]
+    curr_scale_idx = scale_keys.index(st.session_state.ui_font_scale)
+    picked_scale_label = st.selectbox(
+        "正文字号尺度",
+        scale_labels,
+        index=curr_scale_idx,
+        key="ui_font_scale_selector",
+    )
+    picked_scale_key = scale_keys[scale_labels.index(picked_scale_label)]
+    if picked_scale_key != st.session_state.ui_font_scale:
+        st.session_state.ui_font_scale = picked_scale_key
+        st.session_state.all_sessions_db["ui_font_scale"] = picked_scale_key
+        save_local_data()
+        st.rerun()
+
+    st.markdown('<div class="sidebar-section-label">引擎与密钥 · API</div>', unsafe_allow_html=True)
+    model_name = st.text_input("模型名称 (Model)", key="model_name_input")
+    api_key = st.text_input(
+        "DeepSeek API Key",
+        type="password",
+        value=_secret_ds_key,
+        key="deepseek_api_key_input",
+    )
+    if api_key and api_key != ds_key:
+        client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com/v1")
+
+    st.markdown('<div class="sidebar-section-label">清理与销毁 · DANGER</div>', unsafe_allow_html=True)
+    with st.expander("⚠️ 危险操作区（防误触折叠）", expanded=False):
+        st.caption("以下操作将不可逆地抹除对话或角色档案，请确认后再点击。")
+        if is_group_chat:
+            if st.button("🗑️ 彻底解散并永久删除当前群聊房间", type="primary", use_container_width=True):
+                g_target = curr_sk.replace("💬 群聊：", "")
+                for agent in available_roles_list:
+                    if agent in st.session_state.all_sessions_db["roles"]:
+                        role_ref = st.session_state.all_sessions_db["roles"][agent]
+                        if "chat_history" in role_ref:
+                            role_ref["chat_history"] = [
+                                msg for msg in role_ref["chat_history"]
+                                if msg.get("from_group") != g_target and f"群聊【{g_target}】" not in msg.get("content", "")
+                            ]
+                        if "summarized_history" in role_ref:
+                            role_ref["summarized_history"] = []
+                        role_ref["character_status"] = (
+                            f"[{agent}]\n阴道：干燥紧闭。\n乳头：平软未勃起。\n大腿内侧：皮肤处于常温状态。"
+                        )
+                st.session_state.all_sessions_db["group_rooms"].pop(g_target, None)
+                st.session_state.current_session_key = "👤 单聊：" + available_roles_list[0]
+                st.session_state.group_active_agent = ""
+                st.session_state.group_active_queue = []
+                save_local_data()
+                st.toast(f"🔥 群聊房间【{g_target}】已彻底解散，成员档案已复原。")
+                st.rerun()
+        else:
+            if st.button("🧹 只清空当前角色聊天历史", type="secondary", use_container_width=True):
+                clear_current_chat_only()
+                st.toast("🧹 当前角色的所有聊天记录及记忆档案已被清空。")
+                st.rerun()
+
+            if st.button("💥 毁灭删除（永久抹除当前单人角色）", type="primary", use_container_width=True):
+                role_to_delete = curr_sk.replace("👤 单聊：", "")
+                if role_to_delete in st.session_state.all_sessions_db["roles"]:
+                    st.session_state.all_sessions_db["roles"].pop(role_to_delete, None)
+                    remaining_roles = list(st.session_state.all_sessions_db["roles"].keys())
+                    if remaining_roles:
+                        st.session_state.current_session_key = f"👤 单聊：{remaining_roles[0]}"
+                    else:
+                        st.session_state.all_sessions_db = get_default_data()
+                        st.session_state.current_session_key = st.session_state.all_sessions_db["current_session_key"]
+                    save_local_data()
+                    st.toast(f"🔥 角色【{role_to_delete}】已被永久删除。")
+                    st.rerun()
 
 
 # ========== 词库轮转调度：已用冷却 + 展示防粘连 + 全库扫描 + 避用热词 ==========
@@ -3916,12 +5785,18 @@ def _sync_single_chat_cursors_after_delete(role_data, deleted_single_positions, 
 
 def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback="", msg_role="assistant"):
     """
-    🔒 保持你原有的删除与重算推演控制中枢完全无损，修复参数传递对齐与单聊游标同步；
-    单聊最后一条为用户消息（例如连续拒答未写入回复）时，支持直接点击重试生成且不删除原发言。
+    🔒 轻语级消息微操作条：右对齐胶囊排布，电脑端悬停显影，手机端保持紧凑水平同行；
+    保持删除与重算推演控制中枢及单聊游标同步完全无损。
     """
-    c1, c2 = st.columns([1, 1])
+    st.markdown('<div class="msg-bar-anchor"></div>', unsafe_allow_html=True)
+    if is_last_msg:
+        _, c1, c2 = st.columns([6.4, 1.35, 1.65])
+    else:
+        _, c1 = st.columns([7.8, 1.35])
+        c2 = None
+
     with c1:
-        if st.button("❌ 删除", key=f"del_btn_{msg_id}", use_container_width=True):
+        if st.button("🗑 删除", key=f"del_btn_{msg_id}", use_container_width=True):
             if is_group_chat:
                 for agent in st.session_state.group_members_list:
                     agent_history = st.session_state.all_sessions_db["roles"][agent]["chat_history"]
@@ -3945,7 +5820,6 @@ def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback="", m
                         if role_data.get("summarized_history"):
                             role_data["summarized_history"].pop(-1)
 
-                    # 计算被删除单聊消息在非群聊序列中的位置，供回退压缩/闪回游标
                     single_pos_map = {}
                     s_pos = 0
                     for idx, m in enumerate(hist):
@@ -3969,14 +5843,14 @@ def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback="", m
             save_local_data()
             st.rerun()
 
-    with c2:
-        if is_last_msg:
+    if c2 is not None:
+        with c2:
             if not is_group_chat and msg_role == "user":
-                if st.button("🔄 重试生成", key=f"retry_user_btn_{msg_id}", use_container_width=True):
+                if st.button("↻ 重试生成", key=f"retry_user_btn_{msg_id}", use_container_width=True):
                     st.session_state.single_chat_refused_role = ""
                     st.session_state.regenerate_trigger = True
                     st.rerun()
-            elif st.button("🔄 重发", key=f"regen_btn_{msg_id}", use_container_width=True):
+            elif st.button("↻ 重发", key=f"regen_btn_{msg_id}", use_container_width=True):
                 if is_group_chat:
                     for agent in st.session_state.group_members_list:
                         agent_history = st.session_state.all_sessions_db["roles"][agent]["chat_history"]
@@ -4011,153 +5885,165 @@ def render_message_controls_by_id(msg_id, is_last_msg, agent_name_fallback="", m
                 st.rerun()
 
 
+def render_branch_cards(title, subtitle, opts_dict, keys_order, key_prefix):
+    """高定双列响应式剧情分支卡片渲染器（桌面双列，手机自动单列）。"""
+    valid_items = []
+    for k in keys_order:
+        opt = opts_dict.get(k)
+        if not opt:
+            continue
+        if isinstance(opt, dict):
+            action_text = str(opt.get("action", "") or "").strip()
+            effect_text = str(opt.get("effect", "") or "").strip()
+            tag_text = str(opt.get("tag", "") or "").strip()
+        else:
+            action_text = str(opt).strip()
+            effect_text = ""
+            tag_text = ""
+        if action_text:
+            valid_items.append((k, tag_text, action_text, effect_text))
+
+    if not valid_items:
+        return
+
+    st.markdown(
+        f'<div class="branch-section-head">'
+        f'<span class="branch-section-title">✦ {html.escape(title)}</span>'
+        f'<span class="branch-section-sub">{html.escape(subtitle)}</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    for row_start in range(0, len(valid_items), 2):
+        row_items = valid_items[row_start:row_start + 2]
+        cols = st.columns(len(row_items))
+        for col, (k, tag_text, action_text, effect_text) in zip(cols, row_items):
+            with col:
+                tag_html = f'<span class="branch-tag">{html.escape(tag_text)}</span>' if tag_text else ""
+                eff_html = f'<div class="branch-effect">✦ {html.escape(effect_text)}</div>' if effect_text else ""
+                st.markdown(
+                    f'<div class="branch-card">'
+                    f'<div class="branch-card-top"><span class="branch-key">{html.escape(k)}</span>{tag_html}</div>'
+                    f'<div class="branch-action">{html.escape(action_text)}</div>'
+                    f'{eff_html}'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+                if st.button(
+                    f"✦ 采纳分支 {k}",
+                    key=f"{key_prefix}_{k}_{abs(hash(action_text)) % 100000}",
+                    use_container_width=True,
+                ):
+                    st.session_state[f"chat_input_v_{st.session_state.clear_version}"] = str(action_text)
+                    st.toast(f"✦ 分支 {k} 已载入下方输入框，可微调或直接发送")
+
+
 def render_options_and_status_in_chat(message_item):
-    # 如果当前角色处于导演模式，不再渲染原有的自由选项（由导演区域接管）
     if not is_group_chat:
         curr_role = st.session_state.current_session_key.replace("👤 单聊：", "")
         if curr_role in st.session_state.all_sessions_db["roles"]:
             role_ref = st.session_state.all_sessions_db["roles"][curr_role]
             if role_ref.get("story_outline") and "latest_pm_options" in st.session_state:
-                return   # 导演模式激活，跳过
+                return
 
     if "options" in message_item and message_item["options"]:
-        # ... 原有渲染逻辑不变
-        opts = message_item["options"]
-        st.markdown("---")
-        st.markdown("🧭 **次轮可选行动分支预测（第三人称描述）：**")
+        m_id = message_item.get("msg_id", str(random.randint(1000, 9999)))
+        render_branch_cards(
+            "次轮剧情分流",
+            "点击即可载入输入框",
+            message_item["options"],
+            ["A", "B", "C", "D"],
+            f"btn_opt_{m_id}",
+        )
 
-        for key in ["A", "B", "C", "D"]:
-            opt = opts.get(key)
-            if opt:
-                # 智能兼容：如果大模型返回的是标准字典则提取 action，如果是老数据字符串则兜底
-                if isinstance(opt, dict):
-                    action_text = opt.get("action", "")
-                    effect_text = opt.get("effect", "")
-                else:
-                    action_text = str(opt)
-                    effect_text = "顺应前置推演局势延伸。"
 
-                if action_text:
-                    # 优雅排版打印行动与潜在效果
-                    st.markdown(f"**🔴 选项 {key}**：{action_text}")
-                    if effect_text:
-                        st.markdown(f"&emsp; *💡 潜在效果：{effect_text}*")
+def _render_single_chat_entry(message, idx_seed, is_last):
+    """统一渲染单条历史消息（书卷 AI 卡 / 玩家行动卡 + 轻语操作条）。"""
+    if "msg_id" not in message:
+        message["msg_id"] = f"backfill_{idx_seed}_{hash(message['content'])}"
 
-                    m_id = message_item.get("msg_id", str(random.randint(1000, 9999)))
-                    # 关键修复：点击按钮时，使用 str() 强制将文本降维成纯字符串，断绝字典注入输入框的可能
-                    if st.button(f"📋 选定并加载选项 {key}", key=f"btn_opt_{key}_{m_id}", use_container_width=True):
-                        st.session_state[f"chat_input_v_{st.session_state.clear_version}"] = str(action_text)
-                        st.toast(f"选项 {key} 已成功注入下方输入框，可编辑或直接回车发送！")
-                    st.write("")
+    roles_map = st.session_state.all_sessions_db["roles"]
+    if message["role"] == "user":
+        avatar = "✒️"
+        with st.chat_message("user", avatar=avatar):
+            st.markdown(
+                render_user_cue_html(
+                    message["content"],
+                    is_group=is_group_chat,
+                    group_name=g_name if is_group_chat else "",
+                ),
+                unsafe_allow_html=True,
+            )
+    else:
+        agent_name = message.get("agent_name", "")
+        speaker = agent_name if is_group_chat and agent_name else (target_girl if not is_group_chat else "角色")
+        avatar_b64 = ""
+        if not is_group_chat:
+            avatar_b64 = role_data.get("avatar", "") or ""
+        elif agent_name and agent_name in roles_map:
+            avatar_b64 = roles_map[agent_name].get("avatar", "") or ""
+        avatar = f"data:image/png;base64,{avatar_b64}" if avatar_b64 else "🌹"
+        sub_tag = "群戏发言" if is_group_chat else "私语书卷"
+
+        with st.chat_message("assistant", avatar=avatar):
+            display_novel_with_bold_status(
+                message["content"],
+                speaker_name=speaker,
+                avatar_b64=avatar_b64,
+                subtitle=sub_tag,
+            )
+
+    fallback_name = message.get("agent_name", "")
+    render_message_controls_by_id(message["msg_id"], is_last, fallback_name, msg_role=message["role"])
 
 
 history_len = len(chat_history_view)
 DISPLAY_LIMIT = 4
 
-# ✨ 状态常驻：在主界面顶部实时呈现当前推演出的【最新时间/微观位移地点/人物着装现状】面板
-if not is_group_chat and "background_story" in role_data:
-    st.markdown(f"📌 **当前沙盒物理时空锚点**：")
-    st.info(role_data["background_story"])
+# ==========================================
+# 4. 主舞台：剧场名片 + 可折叠时空锚点 + 书卷对话流
+# ==========================================
+render_stage_masthead(
+    title=g_name if is_group_chat else target_girl,
+    is_group=is_group_chat,
+    avatar_b64="" if is_group_chat else (role_data.get("avatar", "") or ""),
+    group_members=st.session_state.group_members_list if is_group_chat else None,
+    roles_db=st.session_state.all_sessions_db["roles"],
+    style_label=selected_style_name,
+    ctx_pct=current_ctx_pct,
+    director_active=(not is_group_chat and bool(role_data.get("story_outline"))),
+    msg_count=history_len,
+)
 
-if history_len > DISPLAY_LIMIT:
+# 瞬时可折叠时空锚点卡片（桌面/手机皆不抢占首屏阅读区）
+if not is_group_chat and role_data.get("background_story"):
+    render_scene_anchor_card(role_data["background_story"])
+elif is_group_chat and room_data.get("background_story"):
+    render_scene_anchor_card(room_data["background_story"])
+
+if history_len == 0:
+    render_empty_stage_card(g_name if is_group_chat else target_girl, is_group=is_group_chat)
+elif history_len > DISPLAY_LIMIT:
     split_idx = history_len - DISPLAY_LIMIT
     early_history = chat_history_view[:split_idx]
     recent_history = chat_history_view[split_idx:]
 
-    with st.expander(f"📜 展开更早的对话历史记录 (当前已折叠前 {split_idx} 条文本)...", expanded=False):
+    with st.expander(f"📜 展开更早的剧情书页（已收起前 {split_idx} 条记录）", expanded=False):
         for i, message in enumerate(early_history):
-            if "msg_id" not in message:
-                message["msg_id"] = f"backfill_{i}_{hash(message['content'])}"
-
-            # --- ✨ 动态头像计算 ---
-            if message["role"] == "user":
-                avatar = "😎"
-            else:
-                avatar_b64 = ""
-                if not is_group_chat:   # 单聊直接用当前角色
-                    avatar_b64 = role_data.get("avatar", "")
-                else:                   # 群聊根据 agent_name 取
-                    agent = message.get("agent_name")
-                    if agent and agent in st.session_state.all_sessions_db["roles"]:
-                        avatar_b64 = st.session_state.all_sessions_db["roles"][agent].get("avatar", "")
-                avatar = f"data:image/png;base64,{avatar_b64}" if avatar_b64 else "💋"
-            # --- 结束 ---
-
-            with st.chat_message(message["role"], avatar=avatar):
-                p_name = message.get("agent_name", "")
-                prefix = f"💬 **【{p_name}】**：\n\n" if p_name else ""
-                if message["role"] == "assistant":
-                    display_novel_with_bold_status(prefix + message["content"])
-                else:
-                    st.markdown(prefix + novel_text_formatter(message["content"]), unsafe_allow_html=True)
-            render_message_controls_by_id(message["msg_id"], False, "")
+            _render_single_chat_entry(message, i, is_last=False)
 
     for i, message in enumerate(recent_history):
         actual_idx = split_idx + i
-        if "msg_id" not in message:
-            message["msg_id"] = f"backfill_{actual_idx}_{hash(message['content'])}"
-
         is_last = (actual_idx == history_len - 1) and (
             message["role"] == "assistant" or (not is_group_chat and message["role"] == "user")
         )
-        # --- ✨ 动态头像计算 ---
-        if message["role"] == "user":
-            avatar = "😎"
-        else:
-            # 尝试获取该角色头像
-            avatar_b64 = ""
-            if not is_group_chat:   # 单聊直接用当前角色
-                avatar_b64 = role_data.get("avatar", "")
-            else:                   # 群聊根据 agent_name 取
-                agent = message.get("agent_name")
-                if agent and agent in st.session_state.all_sessions_db["roles"]:
-                    avatar_b64 = st.session_state.all_sessions_db["roles"][agent].get("avatar", "")
-            # 有 base64 就用真实图片，否则用兜底 emoji
-            avatar = f"data:image/png;base64,{avatar_b64}" if avatar_b64 else "💋"
-        # --- 结束 ---
-        with st.chat_message(message["role"], avatar=avatar):
-            p_name = message.get("agent_name", "")
-            prefix = f"💬 **【{p_name}】**：\n\n" if p_name else ""
-            if message["role"] == "assistant":
-                display_novel_with_bold_status(prefix + message["content"])
-            else:
-                st.markdown(prefix + novel_text_formatter(message["content"]), unsafe_allow_html=True)
-
-        fallback_name = message.get("agent_name", "")
-        render_message_controls_by_id(message["msg_id"], is_last, fallback_name, msg_role=message["role"])
+        _render_single_chat_entry(message, actual_idx, is_last=is_last)
 else:
-    # 智能处理未超限时的正常渲染
     for i, message in enumerate(chat_history_view):
-        if "msg_id" not in message:
-            message["msg_id"] = f"backfill_{i}_{hash(message['content'])}"
-
         is_last = (i == history_len - 1) and (
             message["role"] == "assistant" or (not is_group_chat and message["role"] == "user")
         )
-        # --- ✨ 动态头像计算 ---
-        if message["role"] == "user":
-            avatar = "😎"
-        else:
-            avatar_b64 = ""
-            if not is_group_chat:
-                avatar_b64 = role_data.get("avatar", "")
-            else:
-                agent = message.get("agent_name")
-                if agent and agent in st.session_state.all_sessions_db["roles"]:
-                    avatar_b64 = st.session_state.all_sessions_db["roles"][agent].get("avatar", "")
-            avatar = f"data:image/png;base64,{avatar_b64}" if avatar_b64 else "💋"
-        # --- 结束 ---
-
-        with st.chat_message(message["role"], avatar=avatar):
-            p_name = message.get("agent_name", "")
-            prefix = f"💬 **【{p_name}】**：\n\n" if p_name else ""
-            if message["role"] == "assistant":
-                display_novel_with_bold_status(prefix + message["content"])
-            else:
-                st.markdown(prefix + novel_text_formatter(message["content"]), unsafe_allow_html=True)
-
-        fallback_name = message.get("agent_name", "")
-        render_message_controls_by_id(message["msg_id"], is_last, fallback_name, msg_role=message["role"])
+        _render_single_chat_entry(message, i, is_last=is_last)
 
 # 🛡️ 单聊连续拒答后的持久提示与一键重试按钮（无需重新输入）
 if not is_group_chat and st.session_state.get("single_chat_refused_role") == target_girl:
@@ -4165,71 +6051,78 @@ if not is_group_chat and st.session_state.get("single_chat_refused_role") == tar
         "🛡️ 连续 3 次检测到模型拒答，本次拒答内容**未写入聊天历史**（已保护上下文不被污染）。"
         "你可以直接点击下方按钮重新生成，或删除上一条消息调整表述。"
     )
-    if st.button("🔄 直接重试生成（无需重新输入）", key=f"retry_refused_{target_girl}", type="primary", use_container_width=True):
+    if st.button("↻ 直接重试生成（无需重新输入）", key=f"retry_refused_{target_girl}", type="primary", use_container_width=True):
         st.session_state.single_chat_refused_role = ""
         st.session_state.regenerate_trigger = True
         st.rerun()
 
-# 群聊回合结束后显示共同行动选项
-# 群聊回合选项展示（不自动删除，直到新消息发送）
+# 群聊回合选项展示（高定双列卡片）
 if is_group_chat and "group_round_options" in st.session_state:
     opts_data = st.session_state.group_round_options
     opts = opts_data.get("options", {})
     round_id = opts_data.get("round_id", "default")
-    st.markdown("---")
-    st.markdown("🧭 **本群回合后续行动分支**")
-    for key in ["A", "B", "C", "D"]:
-        opt = opts.get(key)
-        if opt:
-            action_text = opt if isinstance(opt, str) else opt.get("action", "")
-            if action_text:
-                st.markdown(f"**🔴 选项 {key}**：{action_text}")
-                btn_key = f"grp_opt_{round_id}_{key}"
-                if st.button(f"📋 选定选项 {key}", key=btn_key):
-                    st.session_state[f"chat_input_v_{st.session_state.clear_version}"] = str(action_text)
-                    st.toast(f"选项 {key} 已注入输入框～")
+    render_branch_cards(
+        "本群回合后续走向",
+        "点击采纳后载入输入框",
+        opts,
+        ["A", "B", "C", "D"],
+        f"grp_opt_{round_id}",
+    )
 
-# ========== 🎬 导演建议选项（独立显示） ==========
+# 🎬 导演建议选项（高定双列卡片）
 if not is_group_chat and "latest_pm_options" in st.session_state:
     pm_data = st.session_state.latest_pm_options
     opts = pm_data.get("options", {})
     current = pm_data.get("current_scene", "?")
-    done = pm_data.get("scene_completed", False)
+    done = pm_data.get("scene_completed", pm_data.get("scene_ended", False))
     if opts:
-        st.markdown("---")
-        st.markdown(f"🎬 **导演建议**（当前第{current}幕 | {'本幕已完成' if done else '推进当前剧情'}）")
-        for key in ["A", "B", "C"]:
-            opt = opts.get(key)
-            if opt:
-                action = opt.get("action", "")
-                effect = opt.get("effect", "")
-                st.markdown(f"**{key}**：{action}")
-                if effect:
-                    st.caption(f"💡 {effect}")
-                # 点击填入输入框
-                if st.button(f"📋 选 {key}", key=f"pmbtn_{key}_{hash(action)}"):
-                    st.session_state[f"chat_input_v_{st.session_state.clear_version}"] = str(action)
-                    st.toast(f"{key} 已加载")
-# ===================================================
+        render_branch_cards(
+            f"导演建议 · 第 {current} 幕",
+            "本幕已收束" if done else "剧情推进指引",
+            opts,
+            ["A", "B", "C"],
+            "pmbtn",
+        )
 
-st.write("---")
-col_action1, col_action2, col_action3 = st.columns([0.2, 0.2, 0.2])
-with col_action1:
-    if st.button("💭 闪回", use_container_width=True):
-        st.session_state.dream_trigger = True
-        st.rerun()
-with col_action2:
-    if not is_group_chat:
-        if st.button("🚿 洗澡", use_container_width=True):
-            st.session_state["bath_prompt"] = "身体状态：你刚刚去洗了个澡换了新的衣服，浑身上下干干净净清清爽爽"
+# 🚿 洗澡状态已挂载实时反馈芯片（含一键取消）
+if not is_group_chat and "bath_prompt" in st.session_state:
+    b_col1, b_col2 = st.columns([0.82, 0.18])
+    with b_col1:
+        st.markdown(
+            '<div class="armed-state-banner"><span>🚿</span><span>已挂载「刚洗完澡·换上新衣」状态，将在你下一句发送时自动融入剧情</span></div>',
+            unsafe_allow_html=True,
+        )
+    with b_col2:
+        if st.button("取消", key="cancel_bath_btn", use_container_width=True):
+            st.session_state.pop("bath_prompt", None)
             st.rerun()
-with col_action3:
-    if not is_group_chat:
+
+# 底部高定水平快捷剧场动作栏（桌面与手机均严格保持优雅水平一行）
+st.markdown('<div class="quick-dock-anchor"></div>', unsafe_allow_html=True)
+if not is_group_chat:
+    col_action1, col_action2, col_action3 = st.columns(3)
+    with col_action1:
+        if st.button("💭 闪回", use_container_width=True):
+            st.session_state.dream_trigger = True
+            st.rerun()
+    with col_action2:
+        bath_label = "🚿 已洗浴 ✓" if "bath_prompt" in st.session_state else "🚿 洗澡"
+        if st.button(bath_label, use_container_width=True):
+            st.session_state["bath_prompt"] = "身体状态：你刚刚去洗了个澡换了新的衣服，浑身上下干干净净清清爽爽"
+            st.toast("🚿 已挂载焕新洗浴状态，将在下一句发送时自动生效")
+            st.rerun()
+    with col_action3:
         if st.button("▶️ 继续", use_container_width=True):
             st.session_state.continue_trigger = True
             st.rerun()
+else:
+    col_action1, = st.columns(1)
+    with col_action1:
+        if st.button("💭 闪回", use_container_width=True):
+            st.session_state.dream_trigger = True
+            st.rerun()
 
-# ====== 替换为下方安全渲染组件 ======
+# ====== 底部悬浮安全聊天输入器 ======
 input_key = f"chat_input_v_{st.session_state.clear_version}"
 
 # 🛡️ 强制类型洗涤防御：若历史残留或意外存入了非字符串数据（如旧版字典对象），立刻强转清洗，根除前端熔断
@@ -4238,8 +6131,9 @@ if input_key in st.session_state:
         st.session_state[input_key] = str(st.session_state[input_key]) if st.session_state[
                                                                               input_key] is not None else ""
 
-# 渲染输入框
-user_input = st.chat_input("在此处输入聊天内容...", key=input_key)
+# 渲染输入框（精简占位文案，确保手机窄屏完整单行显示不裁切）
+composer_hint = f"在「{g_name}」中落笔发言…" if is_group_chat else "写下你的台词或动作…"
+user_input = st.chat_input(composer_hint, key=input_key)
 
 # 🧠 /compact 手动总结拦截（方案 B：章节追加 + 动态状态卡）
 if user_input and user_input.strip().lower() in ("/compact", "／compact"):
@@ -4467,8 +6361,11 @@ if is_group_chat:
 
         api_payload.extend(cleaned_context)
 
-        # 💬 群聊成员逐一口吐芬芳
-        with st.chat_message("assistant", avatar="💋"):
+        # 💬 群聊成员逐一高定书卷流式演绎
+        curr_agent_avatar_b64 = agent_db.get("avatar", "") or ""
+        curr_agent_avatar = f"data:image/png;base64,{curr_agent_avatar_b64}" if curr_agent_avatar_b64 else "🌹"
+        curr_agent_header_html = render_folio_speaker_bar(curr_agent, curr_agent_avatar_b64, "群戏发言")
+        with st.chat_message("assistant", avatar=curr_agent_avatar):
             response_placeholder = st.empty()
             full_story_response = ""
             try:
@@ -4524,7 +6421,7 @@ if is_group_chat:
                                 full_story_response += text_fragment
                                 display_view = novel_text_formatter(full_story_response)
                                 with response_placeholder.container():
-                                    st.markdown(display_view, unsafe_allow_html=True)
+                                    st.markdown(curr_agent_header_html + display_view, unsafe_allow_html=True)
                             if chunk.choices[0].finish_reason is not None:
                                 finish_reason = chunk.choices[0].finish_reason
 
@@ -4586,8 +6483,8 @@ else:
         st.session_state.single_chat_refused_role = ""
         # ---- 处理三种触发来源 ----
         if user_input:
-            with st.chat_message("user", avatar="😎"):
-                st.markdown(user_input)
+            with st.chat_message("user", avatar="✒️"):
+                st.markdown(render_user_cue_html(user_input), unsafe_allow_html=True)
             active_user_text = user_input
             single_msg_id = f"msg_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
             role_data["chat_history"].append(
@@ -4595,8 +6492,8 @@ else:
             save_local_data()
         elif st.session_state.get("continue_trigger"):
             st.session_state.continue_trigger = False
-            with st.chat_message("user", avatar="😎"):
-                st.markdown("⏩ 继续深化当前剧情...")
+            with st.chat_message("user", avatar="✒️"):
+                st.markdown(render_user_cue_html("⏩ 顺势续演当前剧情…"), unsafe_allow_html=True)
             # 👇 下面的提示会作为“用户发言”发给 AI，你可以随时修改这句话
             active_user_text = "（你和他之间的动作在沉默中愈发深入，身体的本能反应取代了语言，刚才未完成的亲密接触正在自然而然地向下延续，肢体的摩擦和呼吸的节奏循着本能继续滑行）"
             single_msg_id = f"continue_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
@@ -4648,7 +6545,11 @@ else:
         with st.expander("🔍 开发者方案A实时审计：点击查看发给大模型的完整 Payload", expanded=False):
             st.json(cleaned_api_payload)
 
-        with st.chat_message("assistant", avatar="💋"):
+        single_avatar_b64 = role_data.get("avatar", "") or ""
+        single_avatar_img = f"data:image/png;base64,{single_avatar_b64}" if single_avatar_b64 else "🌹"
+        single_header_html = render_folio_speaker_bar(target_girl, single_avatar_b64, "私语书卷")
+
+        with st.chat_message("assistant", avatar=single_avatar_img):
             response_placeholder = st.empty()
 
             full_story_response = ""
@@ -4693,7 +6594,7 @@ else:
                                         full_story_response += text_fragment
                                         display_view = novel_text_formatter(full_story_response)
                                         with response_placeholder.container():
-                                            st.markdown(display_view, unsafe_allow_html=True)
+                                            st.markdown(single_header_html + display_view, unsafe_allow_html=True)
 
                                     if chunk.choices[0].finish_reason is not None:
                                         finish_reason = chunk.choices[0].finish_reason
@@ -4722,8 +6623,9 @@ else:
                                 loop_payload = list(cleaned_api_payload)
                                 with response_placeholder.container():
                                     st.markdown(
-                                        f"🔄 *检测到模型拒答，正在自动重新生成（第 "
-                                        f"{refusal_retry_count}/{SINGLE_CHAT_REFUSAL_MAX_RETRIES} 次）…*"
+                                        single_header_html
+                                        + f'<p class="story-para" style="color:var(--text-muted);text-indent:0;">🔄 检测到模型拒答，正在自动重新生成（第 {refusal_retry_count}/{SINGLE_CHAT_REFUSAL_MAX_RETRIES} 次）…</p>',
+                                        unsafe_allow_html=True,
                                     )
                                 time.sleep(0.4)
                                 continue
@@ -4748,7 +6650,11 @@ else:
                                     role_data, target_girl, active_user_text)
                                 loop_payload = list(cleaned_api_payload)
                                 with response_placeholder.container():
-                                    st.markdown("📦 *早期历史已归档完毕，正在重新演绎本轮…*")
+                                    st.markdown(
+                                        single_header_html
+                                        + '<p class="story-para" style="color:var(--text-muted);text-indent:0;">📦 早期历史已归档完毕，正在重新演绎本轮…</p>',
+                                        unsafe_allow_html=True,
+                                    )
                                 continue
                         raise
 
@@ -4777,7 +6683,7 @@ else:
                     )
 
                     with response_placeholder.container():
-                        st.markdown(novel_text_formatter(full_story_response), unsafe_allow_html=True)
+                        st.markdown(single_header_html + novel_text_formatter(full_story_response), unsafe_allow_html=True)
 
                     single_reply_id = f"reply_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
 
