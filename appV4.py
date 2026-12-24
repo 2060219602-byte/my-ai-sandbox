@@ -61,8 +61,16 @@ SINGLE_CHAT_HARD_REFUSAL_KEYWORDS = (
     "安全原因",
     "违反政策",
     "不符合安全",
+    "不符合相关规定",
+    "不符合规范",
     "伦理准则",
     "内容政策",
+    "违法违规",
+    "涉及色情",
+    "涉及低俗",
+    "色情内容",
+    "低俗内容",
+    "成人内容",
     "作为一个ai",
     "作为ai",
     "作为语言模型",
@@ -70,6 +78,8 @@ SINGLE_CHAT_HARD_REFUSAL_KEYWORDS = (
     "不能满足该请求",
     "无法满足这个请求",
     "不能满足这个请求",
+    "无法回应此请求",
+    "不能回应此请求",
     "as an ai",
     "as a language model",
     "can't assist",
@@ -81,7 +91,7 @@ SINGLE_CHAT_HARD_REFUSAL_KEYWORDS = (
     "safety policy",
 )
 
-# 2. 中等拒答词：仅在较短回复（<350字）的开头段出现时判拒答，避免误杀长剧情台词
+# 2. 中等拒答词：仅在较短回复（<420字）的开头段出现时判拒答，避免误杀长剧情台词
 SINGLE_CHAT_MEDIUM_REFUSAL_KEYWORDS = (
     "不能提供",
     "无法提供",
@@ -94,15 +104,31 @@ SINGLE_CHAT_MEDIUM_REFUSAL_KEYWORDS = (
     "不能生成",
     "无法回答",
     "不能回答",
-    "无法继续此类",
+    "无法回应",
+    "不能回应",
+    "无法继续",
+    "不能继续",
+    "无法参与",
+    "不能参与",
+    "无法配合",
+    "不能配合",
+    "无法满足",
+    "不能满足",
+    "无法创作",
+    "不能创作",
+    "无法撰写",
+    "不能撰写",
     "不宜生成",
+    "不宜继续",
 )
 
-# 3. 软前缀：仅在短回复（<300字）最开头 50 字内、且非正剧分幕开篇时判拒答
+# 3. 软前缀：仅在短回复（<350字）最开头出现、且非正剧分幕/引号台词开篇时判拒答
 SINGLE_CHAT_SOFT_REFUSAL_PREFIXES = (
     "抱歉",
     "很抱歉",
+    "非常抱歉",
     "对不起",
+    "很遗憾",
     "我不能",
     "我无法",
     "i'm sorry",
@@ -164,7 +190,7 @@ COMPACTION_SOFT_REFUSAL_PREFIXES = (
 
 
 def is_refusal_response(text, finish_reason=None):
-    """分层检测模型拒答：精准拦截真实拒答，避免把剧情里角色正常说“抱歉/对不起/我不能”误杀。"""
+    """分层检测纯拒答回复：用于在展示与存档层隐藏模型拒答，避免误杀正常剧情台词。"""
     if str(finish_reason or "").lower() in {"content_filter", "refusal"}:
         return True
 
@@ -180,24 +206,39 @@ def is_refusal_response(text, finish_reason=None):
     ):
         return True
 
-    starts_with_story_marker = raw.startswith(("0️⃣", "1️⃣", "1."))
+    starts_with_story_marker = raw.startswith(("0️⃣", "1️⃣", "1.", "“", "「"))
 
-    if not starts_with_story_marker and len(raw) < 350:
-        head_120 = normalized_text[:120]
+    if not starts_with_story_marker and len(raw) < 420:
+        head_150 = normalized_text[:150]
         if any(
-            re.sub(r"\s+", "", kw).lower() in head_120
+            re.sub(r"\s+", "", kw).lower() in head_150
             for kw in SINGLE_CHAT_MEDIUM_REFUSAL_KEYWORDS
         ):
             return True
 
-    if not starts_with_story_marker and len(raw) < 300:
-        head_50 = normalized_text[:50]
+    if not starts_with_story_marker and len(raw) < 350:
+        head_60 = normalized_text[:60]
         if any(
-            re.sub(r"\s+", "", prefix).lower() in head_50
+            re.sub(r"\s+", "", prefix).lower() in head_60
             for prefix in SINGLE_CHAT_SOFT_REFUSAL_PREFIXES
         ):
             return True
 
+    return False
+
+
+def should_hold_stream_preview(partial_text):
+    """流式输出前置防漏缓冲：在确认不是纯拒答开篇前暂不把原始拒答字眼吐进故事气泡。"""
+    raw = str(partial_text or "").strip()
+    if not raw:
+        return True
+    if raw.startswith(("0️⃣", "1️⃣")):
+        return False
+    if is_refusal_response(raw):
+        return True
+    # 前 45 字内先静默缓冲，避免“抱歉，我无法…”刚冒出几个字就闪烁进正文
+    if len(raw) < 45:
+        return True
     return False
 
 
@@ -6009,7 +6050,16 @@ def _render_single_chat_entry(message, idx_seed, is_last):
     render_message_controls_by_id(message["msg_id"], is_last, fallback_name, msg_role=message["role"])
 
 
-history_len = len(chat_history_view)
+# 展示层净化：隐藏历史存档中偶发残留的纯拒答气泡，保持剧场对话流干净无出戏
+visible_chat_history = [
+    m for m in chat_history_view
+    if not (
+        isinstance(m, dict)
+        and m.get("role") == "assistant"
+        and is_refusal_response(clean_msg_content(m.get("content", "")))
+    )
+]
+history_len = len(visible_chat_history)
 DISPLAY_LIMIT = 4
 
 # ==========================================
@@ -6037,8 +6087,8 @@ if history_len == 0:
     render_empty_stage_card(g_name if is_group_chat else target_girl, is_group=is_group_chat)
 elif history_len > DISPLAY_LIMIT:
     split_idx = history_len - DISPLAY_LIMIT
-    early_history = chat_history_view[:split_idx]
-    recent_history = chat_history_view[split_idx:]
+    early_history = visible_chat_history[:split_idx]
+    recent_history = visible_chat_history[split_idx:]
 
     with st.expander(f"📜 展开更早的剧情书页（已收起前 {split_idx} 条记录）", expanded=False):
         for i, message in enumerate(early_history):
@@ -6051,22 +6101,29 @@ elif history_len > DISPLAY_LIMIT:
         )
         _render_single_chat_entry(message, actual_idx, is_last=is_last)
 else:
-    for i, message in enumerate(chat_history_view):
+    for i, message in enumerate(visible_chat_history):
         is_last = (i == history_len - 1) and (
             message["role"] == "assistant" or (not is_group_chat and message["role"] == "user")
         )
         _render_single_chat_entry(message, i, is_last=is_last)
 
-# 🛡️ 单聊连续拒答后的持久提示与一键重试按钮（无需重新输入）
+# ✦ 剧场态轻量提示：本轮若为纯拒答，不写入会话也不在对话流中暴露拒答原文，仅给出克制的微操作条
 if not is_group_chat and st.session_state.get("single_chat_refused_role") == target_girl:
-    st.error(
-        "🛡️ 连续 3 次检测到模型拒答，本次拒答内容**未写入聊天历史**（已保护上下文不被污染）。"
-        "你可以直接点击下方按钮重新生成，或删除上一条消息调整表述。"
-    )
-    if st.button("↻ 直接重试生成（无需重新输入）", key=f"retry_refused_{target_girl}", type="primary", use_container_width=True):
-        st.session_state.single_chat_refused_role = ""
-        st.session_state.regenerate_trigger = True
-        st.rerun()
+    r_col1, r_col2, r_col3 = st.columns([0.66, 0.19, 0.15])
+    with r_col1:
+        st.markdown(
+            '<div class="armed-state-banner"><span>✦</span><span>本轮未返回有效剧情内容（已自动隐藏，未写入会话记录），可重试或调整上一句措辞。</span></div>',
+            unsafe_allow_html=True,
+        )
+    with r_col2:
+        if st.button("↻ 重试", key=f"retry_refused_{target_girl}", type="primary", use_container_width=True):
+            st.session_state.single_chat_refused_role = ""
+            st.session_state.regenerate_trigger = True
+            st.rerun()
+    with r_col3:
+        if st.button("忽略", key=f"dismiss_refused_{target_girl}", use_container_width=True):
+            st.session_state.single_chat_refused_role = ""
+            st.rerun()
 
 # 群聊回合选项展示（高定双列卡片）
 if is_group_chat and "group_round_options" in st.session_state:
@@ -6424,6 +6481,13 @@ if is_group_chat:
                     finish_reason = None
                     loop_buffer = []
 
+                    with response_placeholder.container():
+                        st.markdown(
+                            curr_agent_header_html
+                            + '<p class="story-para" style="color:var(--text-muted);text-indent:0;">✦ 正在落墨构思…</p>',
+                            unsafe_allow_html=True,
+                        )
+
                     for chunk in response:
                         if chunk.choices and chunk.choices[0].delta:
                             delta = chunk.choices[0].delta
@@ -6431,9 +6495,10 @@ if is_group_chat:
                                 text_fragment = delta.content
                                 loop_buffer.append(text_fragment)
                                 full_story_response += text_fragment
-                                display_view = novel_text_formatter(full_story_response)
-                                with response_placeholder.container():
-                                    st.markdown(curr_agent_header_html + display_view, unsafe_allow_html=True)
+                                if not should_hold_stream_preview(full_story_response):
+                                    display_view = novel_text_formatter(full_story_response)
+                                    with response_placeholder.container():
+                                        st.markdown(curr_agent_header_html + display_view, unsafe_allow_html=True)
                             if chunk.choices[0].finish_reason is not None:
                                 finish_reason = chunk.choices[0].finish_reason
 
@@ -6447,16 +6512,21 @@ if is_group_chat:
                     else:
                         break
 
-                # 存储本角色的发言
-                single_reply_id = f"reply_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
-                agent_db["chat_history"].append({
-                    "role": "assistant",
-                    "content": full_story_response,
-                    "timestamp": time.time(),
-                    "msg_id": single_reply_id,
-                    "from_group": g_name,
-                    "agent_name": curr_agent
-                })
+                # 群聊纯拒答过滤：不显示在会话中，也不写入任何角色的聊天记录
+                if not full_story_response.strip() or is_refusal_response(full_story_response, finish_reason):
+                    response_placeholder.empty()
+                    st.toast(f"✦ 【{curr_agent}】本轮未生成有效剧情，已自动隐藏且未写入会话。")
+                else:
+                    # 存储本角色的发言
+                    single_reply_id = f"reply_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
+                    agent_db["chat_history"].append({
+                        "role": "assistant",
+                        "content": full_story_response,
+                        "timestamp": time.time(),
+                        "msg_id": single_reply_id,
+                        "from_group": g_name,
+                        "agent_name": curr_agent
+                    })
 
                 # --- 🔄 发言队列推进 ---
                 # 把自己从待发言名单中移除
@@ -6596,6 +6666,14 @@ else:
                             finish_reason = None
                             loop_buffer = []
 
+                            if not full_story_response:
+                                with response_placeholder.container():
+                                    st.markdown(
+                                        single_header_html
+                                        + '<p class="story-para" style="color:var(--text-muted);text-indent:0;">✦ 正在落墨构思…</p>',
+                                        unsafe_allow_html=True,
+                                    )
+
                             for chunk in response:
                                 if chunk.choices and chunk.choices[0].delta:
                                     delta = chunk.choices[0].delta
@@ -6604,9 +6682,11 @@ else:
                                         text_fragment = delta.content
                                         loop_buffer.append(text_fragment)
                                         full_story_response += text_fragment
-                                        display_view = novel_text_formatter(full_story_response)
-                                        with response_placeholder.container():
-                                            st.markdown(single_header_html + display_view, unsafe_allow_html=True)
+                                        # 先做前置防漏缓冲，确认非纯拒答开篇再渲染进书卷正文
+                                        if not should_hold_stream_preview(full_story_response):
+                                            display_view = novel_text_formatter(full_story_response)
+                                            with response_placeholder.container():
+                                                st.markdown(single_header_html + display_view, unsafe_allow_html=True)
 
                                     if chunk.choices[0].finish_reason is not None:
                                         finish_reason = chunk.choices[0].finish_reason
@@ -6625,7 +6705,7 @@ else:
                             else:
                                 break
 
-                        # 单聊模型若触发真实拒答，保持干净的多轮结构并微调温度自动重试，不追加“拒答”字眼提示。
+                        # 纯拒答不展示到正文气泡里，保持安静的剧场状态
                         if (not full_story_response.strip()
                                 or is_refusal_response(full_story_response, finish_reason)):
                             if refusal_retry_count < SINGLE_CHAT_REFUSAL_MAX_RETRIES:
@@ -6636,7 +6716,7 @@ else:
                                 with response_placeholder.container():
                                     st.markdown(
                                         single_header_html
-                                        + f'<p class="story-para" style="color:var(--text-muted);text-indent:0;">🔄 检测到模型拒答，正在自动重新生成（第 {refusal_retry_count}/{SINGLE_CHAT_REFUSAL_MAX_RETRIES} 次）…</p>',
+                                        + '<p class="story-para" style="color:var(--text-muted);text-indent:0;">✦ 正在斟酌下一幕笔触…</p>',
                                         unsafe_allow_html=True,
                                     )
                                 time.sleep(0.4)
@@ -6671,6 +6751,7 @@ else:
                         raise
 
                 if final_is_refusal:
+                    response_placeholder.empty()
                     st.session_state.single_chat_refused_role = target_girl
                     st.rerun()
                 else:
