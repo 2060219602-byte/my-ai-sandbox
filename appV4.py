@@ -16,7 +16,6 @@ import random
 import re  # ✨ 引入正则表达式
 import threading  # ✨ 引入线程锁，彻底防止多并发导致的数据文件归零
 import time  # ✨ 用于群聊历史的物理时间线排序
-import uuid
 
 # =========================================================
 # 🧠 DSH 式上下文引擎（方案 B：章节追加 + 满额归并 + 动态状态卡）
@@ -772,17 +771,10 @@ model_name = st.session_state.model_name_input
 # =========================================================
 # ✨ 修改后的初始化区域：完美的无感自动加载，极度干净！
 # =========================================================
-# 1. 自动加载 OpenCode Go 聊天客户端（优先读取界面实时配置，其次读取 secrets；未配置时优雅占位防止启动报错）
-OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
-if "opencode_session_id" not in st.session_state:
-    st.session_state.opencode_session_id = f"ses_{uuid.uuid4().hex}"
+# 1. 自动加载 DeepSeek 聊天客户端（优先读取界面实时配置，其次读取 secrets；未配置时优雅占位防止启动报错）
 _secret_ds_key = safe_get_secret("deepseek", "api_key", "")
 ds_key = st.session_state.get("deepseek_api_key_input", _secret_ds_key) or _secret_ds_key
-client = OpenAI(
-    api_key=ds_key or "sk-placeholder-until-configured",
-    base_url=OPENCODE_GO_BASE_URL,
-    default_headers={"x-opencode-session": st.session_state.opencode_session_id},
-)
+client = OpenAI(api_key=ds_key or "sk-placeholder-until-configured", base_url="https://api.deepseek.com/v1")
 
 # 2. 自动加载 阿里云百炼 RAG 客户端
 ali_key = safe_get_secret("aliyun", "api_key2", "")
@@ -5049,11 +5041,7 @@ with tab_sys:
         key="deepseek_api_key_input",
     )
     if api_key and api_key != ds_key:
-        client = OpenAI(
-            api_key=api_key,
-            base_url=OPENCODE_GO_BASE_URL,
-            default_headers={"x-opencode-session": st.session_state.opencode_session_id},
-        )
+        client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com/v1")
 
     st.markdown('<div class="sidebar-section-label">清理与销毁 · DANGER</div>', unsafe_allow_html=True)
     with st.expander("⚠️ 危险操作区（防误触折叠）", expanded=False):
