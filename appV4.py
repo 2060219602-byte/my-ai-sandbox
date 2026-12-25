@@ -4434,14 +4434,23 @@ style_learned_outro = (
 # 💎 六维词库轮转调度机制（仅单聊生效）
 # ==========================================
 PROCESSED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "processed")
-WORDS_PER_DIMENSION = 15      # 每维精选 15 词（增大单轮选择面，由模型按情境自行挑选）
+WORDS_PER_DIMENSION = 15      # 默认兜底每维热词数（实际优先按 WORDS_PER_DIM_QUOTA 分维度取数）
 USED_COOLDOWN_TURNS = 6       # 回复中实际用过的词冷却 6 轮不进推荐池
-SHOWN_COOLDOWN_TURNS = 4      # 推过但未用的词冷却 4 轮（配合每维 15 词，确保全池均匀转完一圈再回头）
+SHOWN_COOLDOWN_TURNS = 4      # 推过但未用的词冷却 4 轮（配合轮转配额，确保全池均匀转完一圈再回头）
 AVOID_RECENT_TURNS = 3        # 保留历史窗口统计（不再向 Prompt 注入避用词）
 AVOID_WORDS_LIMIT = 0         # 已关闭避用词注入（仅保留正向推荐）
 WORD_DIMENSIONS = ["对话描写", "动作描写", "画面描写", "感官描写", "神态描写", "内心描写"]
-# 仅向单聊末尾热词卡注入【画面/感官/神态】，暂停注入对话/动作热词以减少对互动走向的干扰
-PROMPT_WORD_DIMENSIONS = ["画面描写", "感官描写", "神态描写"]
+# 单聊末尾热词卡注入五维分组：画面/神态必须使用（各 17 词），感官/动作/对话按需使用（各 7 词）
+REQUIRED_WORD_DIMENSIONS = ["画面描写", "神态描写"]
+OPTIONAL_WORD_DIMENSIONS = ["感官描写", "动作描写", "对话描写"]
+PROMPT_WORD_DIMENSIONS = REQUIRED_WORD_DIMENSIONS + OPTIONAL_WORD_DIMENSIONS
+WORDS_PER_DIM_QUOTA = {
+    "画面描写": 17,
+    "神态描写": 17,
+    "感官描写": 7,
+    "动作描写": 7,
+    "对话描写": 7,
+}
 _processed_banks_cache = {}
 _WORD_PUNCT_RE = re.compile(r'[\s，。！？、…—～~\-.,!?“”"\'（）()《》【】\[\]：:；;·`]+')
 
@@ -5196,8 +5205,8 @@ def pick_avoid_words(role_data, style_key=None, limit=AVOID_WORDS_LIMIT):
     return ranked[:limit]
 
 
-def pick_word_batch(role_data, n=WORDS_PER_DIMENSION, style_key=None, exclude_words=None):
-    """全池均匀轮转抽样：取消短词硬配额，结合已用冷却 + 展示冷却 + 最久未展示优先，保证全词库像洗牌发牌一样均衡转完一圈再回头。"""
+def pick_word_batch(role_data, n=None, style_key=None, exclude_words=None):
+    """全池均匀轮转抽样：按各维度配额（WORDS_PER_DIM_QUOTA）结合已用冷却 + 展示冷却 + 最久未展示优先，保证全词库像洗牌发牌一样均衡转完一圈再回头。"""
     sk = style_key or selected_key
     banks = get_active_word_banks(sk)
     if not banks:
@@ -5211,6 +5220,9 @@ def pick_word_batch(role_data, n=WORDS_PER_DIMENSION, style_key=None, exclude_wo
 
     batch = {}
     for dim in PROMPT_WORD_DIMENSIONS:
+        dim_n = WORDS_PER_DIM_QUOTA.get(dim, WORDS_PER_DIMENSION) if n is None else n
+        if dim_n <= 0:
+            continue
         raw_words = banks.get(dim) or []
         if not raw_words:
             continue
@@ -5241,15 +5253,15 @@ def pick_word_batch(role_data, n=WORDS_PER_DIMENSION, style_key=None, exclude_wo
         tier_shown_cool.sort(key=lambda w: (dim_last_shown.get(w, 0), dim_usage.get(w, 0), random.random()))
         tier_used_cool.sort(key=lambda w: (dim_last_used.get(w, 0), dim_usage.get(w, 0), random.random()))
 
-        picked = tier_fresh[:n]
-        if len(picked) < n:
+        picked = tier_fresh[:dim_n]
+        if len(picked) < dim_n:
             picked_set = set(picked)
-            need = n - len(picked)
+            need = dim_n - len(picked)
             cand_t1 = [w for w in tier_shown_cool if w not in picked_set]
             picked.extend(cand_t1[:need])
-        if len(picked) < n:
+        if len(picked) < dim_n:
             picked_set = set(picked)
-            need = n - len(picked)
+            need = dim_n - len(picked)
             cand_t2 = [w for w in tier_used_cool if w not in picked_set and w not in avoid_set]
             picked.extend(cand_t2[:need])
 
@@ -5311,27 +5323,48 @@ DIMENSION_LABELS = {
 
 
 def inject_word_batch_into_protocol(protocol_text, batch, avoid_words=None):
-    """在叙事协议最末尾追加独立的【🎯 本轮用词调度】卡（仅注入画面/感官/神态热词，明确要求使用），对所有文风协议统一生效。"""
+    """在叙事协议最末尾追加独立的【🎯 本轮用词调度】卡：画面/神态必须使用，感官/动作/对话按需使用，对所有文风协议统一生效。"""
     if not batch:
         return protocol_text
     if not str(protocol_text or "").strip():
         return protocol_text
 
-    dim_lines = []
-    for dim in PROMPT_WORD_DIMENSIONS:
+    required_lines = []
+    required_labels = []
+    for dim in REQUIRED_WORD_DIMENSIONS:
         words = batch.get(dim)
         if not words:
             continue
         label = DIMENSION_LABELS.get(dim, dim)
-        dim_lines.append(f"  - {label}：{'、'.join(words)}")
-    if not dim_lines:
+        required_labels.append(label)
+        required_lines.append(f"  - {label}：{'、'.join(words)}")
+
+    optional_lines = []
+    optional_labels = []
+    for dim in OPTIONAL_WORD_DIMENSIONS:
+        words = batch.get(dim)
+        if not words:
+            continue
+        label = DIMENSION_LABELS.get(dim, dim)
+        optional_labels.append(label)
+        optional_lines.append(f"  - {label}：{'、'.join(words)}")
+
+    if not required_lines and not optional_lines:
         return protocol_text
 
     card_lines = ["", "---", "【🎯 本轮用词调度】"]
-    card_lines.append(
-        "• 必须选用（本轮新鲜采样，请从下方【画面 / 感官 / 神态】三组词条中每组挑选贴合当下的多个词条明确融入本轮描写，保持高浓度官能质感；可微调语序，不生硬堆砌）："
-    )
-    card_lines.extend(dim_lines)
+    if required_lines:
+        req_title = " / ".join(required_labels)
+        card_lines.append(
+            f"• 必须选用（本轮新鲜采样，请从下方【{req_title}】每组中挑选贴合当下的多个词条明确融入本轮描写，保持高浓度官能质感；可微调语序，不生硬堆砌）："
+        )
+        card_lines.extend(required_lines)
+    if optional_lines:
+        opt_title = " / ".join(optional_labels)
+        card_lines.append(
+            f"• 按需选用（下方【{opt_title}】词条仅作场景适配参考，贴合当前互动节奏与情境时自然选用，不贴合当前剧情时无需强行塞入）："
+        )
+        card_lines.extend(optional_lines)
     return protocol_text.rstrip() + "\n" + "\n".join(card_lines) + "\n"
 
 
